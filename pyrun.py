@@ -5,7 +5,7 @@
 - Output is capped so it always fits an acknowledgement.
 Callers MUST only reach this after the pairing gate and the receiver's own "allow python" switch.
 """
-import ctypes, io, sys, threading, time, traceback
+import builtins, ctypes, io, queue, re, sys, threading, time, traceback
 
 MAX_CODE = 40000          # bytes of source (the encrypted BLE frame is capped at 60000 bytes in total)
 MAX_OUT = 3500            # characters of output returned / displayed
@@ -28,6 +28,10 @@ class _Proxy(io.TextIOBase):
         room = MAX_OUT * 4 - b["n"]
         if room > 0:
             b["parts"].append(s[:room]); b["n"] += min(len(s), room)
+            cb = b.get("on_output")
+            if cb:
+                try: cb(_clip("".join(b["parts"])))
+                except Exception: pass
         return len(s)
     def flush(self):
         try:
@@ -37,6 +41,36 @@ class _Proxy(io.TextIOBase):
 
 _lock = threading.Lock()
 _installed = [False]
+_current = {"tid": None}
+_input_q = queue.Queue()
+_waiting_input = [False]
+
+def provide_input(text):
+    """Deliver one line to a script waiting in input()."""
+    if not _waiting_input[0]:
+        return False
+    _input_q.put(str(text))
+    return True
+
+def waiting_input():
+    return bool(_waiting_input[0])
+
+def stop_current():
+    """Stop the script that is running now (Sender stop button)."""
+    tid = _current.get("tid")
+    if not tid:
+        return False
+    def repeat():
+        # Async exceptions land between bytecodes; a script sleeping in
+        # short naps (like the poem) needs repeated injection to stop.
+        for _ in range(50):
+            if _current.get("tid") != tid:
+                return
+            try: _kill(tid)
+            except Exception: return
+            time.sleep(0.2)
+    threading.Thread(target=repeat, daemon=True).start()
+    return True
 
 
 def _install():
@@ -47,6 +81,8 @@ def _install():
 def _kill(tid):
     ctypes.pythonapi.PyThreadState_SetAsyncExc(ctypes.c_ulong(tid), ctypes.py_object(_Timeout))
 
+
+_ANSI = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
 
 def _clip(text, limit=MAX_OUT):
     text = text.replace("\x00", "")
@@ -60,7 +96,7 @@ def _purge(roots):
         if f and any(str(f).startswith(r + "/") or str(f).startswith(r + "\\") for r in roots): sys.modules.pop(k, None)
 
 
-def run(code, name="script.py", timeout=DEFAULT_TIMEOUT, workdir=None, paths=(), limit=MAX_CODE):
+def run(code, name="script.py", timeout=DEFAULT_TIMEOUT, workdir=None, paths=(), limit=MAX_CODE, on_output=None):
     """-> {"ok": bool, "out": str, "secs": float, "timeout": bool}. Never raises."""
     if not isinstance(code, str) or not code.strip():
         return {"ok": False, "out": "لا يوجد كود للتنفيذ", "secs": 0.0, "timeout": False}
@@ -77,12 +113,28 @@ def run(code, name="script.py", timeout=DEFAULT_TIMEOUT, workdir=None, paths=(),
             if p not in sys.path: sys.path.insert(0, p)
         _purge(paths)
         box = {"ok": True, "tid": None}
-        buf = {"parts": [], "n": 0}
+        buf = {"parts": [], "n": 0, "on_output": on_output}
 
         def target():
-            tid = threading.get_ident(); box["tid"] = tid
+            tid = threading.get_ident(); box["tid"] = tid; _current["tid"] = tid
             sys.stdout.bufs[tid] = buf; sys.stderr.bufs[tid] = buf
-            g = {"__name__": "__main__", "__file__": name}
+            def walibra_input(prompt=""):
+                if prompt:
+                    sys.stdout.write(str(prompt)); sys.stdout.flush()
+                _waiting_input[0] = True
+                try:
+                    while True:
+                        try:
+                            line = _input_q.get(timeout=0.25)
+                            break
+                        except queue.Empty:
+                            continue
+                finally:
+                    _waiting_input[0] = False
+                sys.stdout.write(line + "\n"); sys.stdout.flush()
+                return line
+            bi = dict(vars(builtins)); bi["input"] = walibra_input
+            g = {"__name__": "__main__", "__file__": name, "__builtins__": bi}
             old_cwd = None
             try:
                 if workdir:
@@ -101,6 +153,7 @@ def run(code, name="script.py", timeout=DEFAULT_TIMEOUT, workdir=None, paths=(),
                     try: os.chdir(old_cwd)
                     except Exception: pass
                 sys.stdout.bufs.pop(tid, None); sys.stderr.bufs.pop(tid, None)
+                if _current.get("tid") == tid: _current["tid"] = None
 
         t0 = time.time()
         th = threading.Thread(target=target, daemon=True); th.start()

@@ -1,7 +1,7 @@
-import json, os, time, uuid
+import json, os, threading, time, uuid
 
 DEFAULT = {"memos": [], "pages": [], "templates": [], "playlists": [],
-           "schedules": [], "projects": [], "media": [], "scenes": [], "alerts": [], "log": [], "settings": {}}
+           "schedules": [], "projects": [], "media": [], "scenes": [], "alerts": [], "ideas": [], "log": [], "settings": {}}
 
 class Store:
     def __init__(self, path):
@@ -9,15 +9,40 @@ class Store:
         self.d = json.loads(json.dumps(DEFAULT))
         try:
             with open(path, encoding="utf-8") as f:
-                self.d.update(json.load(f))
+                data = json.load(f)
+            if isinstance(data, dict):
+                for k, v in data.items():
+                    if k in DEFAULT and type(v) is type(DEFAULT[k]):
+                        self.d[k] = v
+        except Exception:
+            # Keep the corrupt file as a backup instead of overwriting it
+            # silently on the first save.
+            try:
+                if os.path.isfile(path):
+                    os.replace(path, path + ".corrupt-%d" % int(time.time()))
+            except Exception:
+                pass
+
+    def save(self, force=False):
+        """Write in the background, debounced: saving used to block the UI
+        thread on slow phone storage and made the app hang."""
+        if force:
+            self._write()
+            return
+        if getattr(self, "_save_timer", None) is not None:
+            self._save_timer.cancel()
+        self._save_timer = threading.Timer(0.8, self._write)
+        self._save_timer.daemon = True
+        self._save_timer.start()
+
+    def _write(self):
+        try:
+            tmp = self.path + ".tmp"
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump(self.d, f, ensure_ascii=False)
+            os.replace(tmp, self.path)
         except Exception:
             pass
-
-    def save(self):
-        tmp = self.path + ".tmp"
-        with open(tmp, "w", encoding="utf-8") as f:
-            json.dump(self.d, f, ensure_ascii=False)
-        os.replace(tmp, self.path)
 
     def items(self, col, q=""):
         q = q.strip().lower()
@@ -58,7 +83,9 @@ class Store:
     def import_from(self, path):
         with open(path, encoding="utf-8") as f:
             data = json.load(f)
+        if not isinstance(data, dict):
+            raise ValueError("invalid backup file")
         for k in DEFAULT:
-            if k in data and k != "log":
+            if k in data and k != "log" and type(data[k]) is type(DEFAULT[k]):
                 self.d[k] = data[k]
         self.save()

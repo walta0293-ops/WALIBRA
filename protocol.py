@@ -137,16 +137,32 @@ def dyn_text(d):
         return "%d:%02d:%02d:%02d" % (dd, hh, mm, ss)
     return None
 
+_shape_cache = {}
+_shape_libs = None
+
 def shape(text):
     """Arabic joining + right-to-left order, line by line: python-bidi treats a multi-line string as ONE paragraph
-    and would reverse the order of the lines."""
+    and would reverse the order of the lines. Cached: the UI re-shapes the
+    same labels many times a second and that used to make it hang."""
+    global _shape_libs
+    key = str(text)
+    hit = _shape_cache.get(key)
+    if hit is not None:
+        return hit
     try:
-        import arabic_reshaper
-        from bidi.algorithm import get_display
-        out = "\n".join(get_display(arabic_reshaper.reshape(line)) for line in str(text).split("\n"))
+        if _shape_libs is None:
+            import arabic_reshaper
+            from bidi.algorithm import get_display
+            _shape_libs = (arabic_reshaper, get_display)
+        arabic_reshaper, get_display = _shape_libs
+        out = "\n".join(get_display(arabic_reshaper.reshape(line)) for line in key.split("\n"))
         # U+FDF2 (the one-glyph ligature of "Allah") is missing from most fonts and shows as a square:
         # write it as separate joined letters instead (visual order is reversed: heh, lam, lam, alef)
-        return out.replace("\uFDF2", "\uFEEA\uFEE0\uFEDF\uFE8D")
+        out = out.replace("\uFDF2", "\uFEEA\uFEE0\uFEDF\uFE8D")
+        if len(_shape_cache) > 4000:
+            _shape_cache.clear()
+        _shape_cache[key] = out
+        return out
     except Exception:
         return text
 

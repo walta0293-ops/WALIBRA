@@ -26,8 +26,14 @@ def template_scene(template_id, path=None):
 def normalize_transition(value):
     return value if value in TRANSITIONS else "none"
 
+def _safe_ms(value):
+    try:
+        return max(100, min(3000, int(value or 500)))
+    except (TypeError, ValueError):
+        return 500
+
 def transition_options(scene):
     scene = scene if isinstance(scene, dict) else {}
     return {"transition_in": normalize_transition(scene.get("transition_in")),
             "transition_out": normalize_transition(scene.get("transition_out")),
-            "transition_ms": max(100, min(3000, int(scene.get("transition_ms", 500) or 500)))}
+            "transition_ms": _safe_ms(scene.get("transition_ms", 500))}

@@ -145,7 +145,7 @@ def start(port, token, media_dir, list_fn, thumb_fn, py_dir=None):
                 left = n
                 with open(tmp, "wb") as f:
                     while left > 0:
-                        b = self.rfile.read(min(65536, left))
+                        b = self.rfile.read(min(1048576, left))
                         if not b: break
                         f.write(b); left -= len(b)
                 if left > 0: return self.reply(400, {"error": "incomplete"})
@@ -193,7 +193,7 @@ def start(port, token, media_dir, list_fn, thumb_fn, py_dir=None):
                 left = n
                 with open(pp, "ab") as f:
                     while left > 0:
-                        b = self.rfile.read(min(65536, left))
+                        b = self.rfile.read(min(1048576, left))
                         if not b: break
                         f.write(b); left -= len(b)
                 have = os.path.getsize(pp)

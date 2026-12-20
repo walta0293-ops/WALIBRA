@@ -26,6 +26,7 @@ public class BleClient {
     Context ctx; BluetoothAdapter ad; BluetoothGatt gatt; BluetoothGattCharacteristic wc;
     volatile String state = "idle"; volatile int mtu = 23;
     boolean writing = false;
+    int writeFails = 0;
     volatile boolean found = false;
     volatile boolean discovering = false;
     final Handler main = new Handler(Looper.getMainLooper());
@@ -65,7 +66,11 @@ public class BleClient {
         try { if (g != null) { g.disconnect(); g.close(); } } catch (Exception e) { }
     }
 
-    public void connect() {
+    public void connect() { connect(""); }
+
+    /** Connect only to the paired Receiver when identityHex is given:
+     *  the scan filter matches its advertised identity fingerprint. */
+    public void connect(String identityHex) {
         try {
             if (ad == null || !ad.isEnabled()) { state = "bt_off"; return; }
             // Android 10/11: scan results are empty unless Location is ON and the permission is granted
@@ -76,7 +81,17 @@ public class BleClient {
             if (sc == null) { state = "bt_off"; return; }
             found = false;
             state = "scanning";
-            ScanFilter f = new ScanFilter.Builder().setServiceUuid(new ParcelUuid(SVC)).build();
+            ScanFilter.Builder fb = new ScanFilter.Builder().setServiceUuid(new ParcelUuid(SVC));
+            if (identityHex != null && identityHex.length() >= 2) {
+                byte[] id = new byte[identityHex.length() / 2];
+                byte[] mask = new byte[id.length];
+                for (int i = 0; i < id.length; i++) {
+                    id[i] = (byte) Integer.parseInt(identityHex.substring(i * 2, i * 2 + 2), 16);
+                    mask[i] = (byte) 0xFF;
+                }
+                fb.setServiceData(new ParcelUuid(SVC), id, mask);
+            }
+            ScanFilter f = fb.build();
             ScanSettings s = new ScanSettings.Builder().setScanMode(ScanSettings.SCAN_MODE_LOW_LATENCY).build();
             sc.startScan(Arrays.asList(f), s, scanCb);
         } catch (SecurityException e) {
@@ -123,6 +138,7 @@ public class BleClient {
             try {
                 if (ns == BluetoothProfile.STATE_CONNECTED && status == BluetoothGatt.GATT_SUCCESS) {
                     state = "connecting";
+                    try { g.requestConnectionPriority(BluetoothGatt.CONNECTION_PRIORITY_HIGH); } catch (Exception e) { }
                     main.postDelayed(new Runnable() { public void run() {
                         try { if (!g.requestMtu(247)) startDiscovery(g); } catch (Exception e) { startDiscovery(g); }
                     } }, 300);
@@ -170,10 +186,19 @@ public class BleClient {
                 writing = false;
                 if (st != BluetoothGatt.GATT_SUCCESS) {
                     state = "write_failed";
-                    if (c != null && c.getValue() != null) out.addFirst(c.getValue().clone());
-                    main.postDelayed(pumpAgain, 250);
+                    // Retry the fragment, but never forever: one stuck chunk
+                    // used to block every later command (head-of-line).
+                    if (++writeFails <= 20 && c != null && c.getValue() != null) {
+                        out.addFirst(c.getValue().clone());
+                        main.postDelayed(pumpAgain, 250);
+                    } else {
+                        writeFails = 0;
+                        state = "disconnected";
+                    }
                     return;
                 }
+                writeFails = 0;
+                if (!"ready".equals(state)) state = "ready";
             }
             pump();
         }
@@ -181,7 +206,10 @@ public class BleClient {
 
     final Runnable pumpAgain = new Runnable() { public void run() { pump(); } };
 
-    public void send(byte[] b) { out.add(b); pump(); }
+    public void send(byte[] b) {
+        if (out.size() > 4000) out.poll();   // bounded queue: drop oldest, never grow forever
+        out.add(b); pump();
+    }
 
     synchronized void pump() {
         if (writing || wc == null || gatt == null) return;

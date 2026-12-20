@@ -1,5 +1,5 @@
 """Resumable HTTP upload client (no Kivy). Continues from the byte the Receiver already holds."""
-import hashlib, http.client, json, os, time
+import hashlib, http.client, json, os, socket, time
 from urllib.parse import quote
 
 class Cancelled(Exception):
@@ -13,13 +13,52 @@ def _get(ip, port, path, timeout=20):
     finally:
         c.close()
 
+def choose_reachable_ip(candidates, port, token, timeout=2.0):
+    """Probe candidate Receiver addresses (hotspot + Wi-Fi Direct can be on
+    together) and return the first that answers /space, else the first."""
+    seen = []
+    for ip in candidates or []:
+        ip = str(ip or "").strip()
+        if ip and ip not in seen:
+            seen.append(ip)
+    for ip in seen:
+        try:
+            status, _d = _get(ip, port, "/space?t=" + str(token), timeout=timeout)
+            if status == 200:
+                return ip
+        except Exception:
+            continue
+    return seen[0] if seen else ""
+
+_digest_cache = {}
+
 def sha256_file(path):
+    try:
+        st = os.stat(path)
+        key = (os.path.abspath(path), st.st_size, int(st.st_mtime))
+    except OSError:
+        key = None
+    if key and key in _digest_cache:
+        return _digest_cache[key]
     h = hashlib.sha256()
     with open(path, "rb") as f:
-        for b in iter(lambda: f.read(1 << 20), b""): h.update(b)
-    return h.hexdigest()
+        for b in iter(lambda: f.read(4 << 20), b""): h.update(b)
+    digest = h.hexdigest()
+    if key:
+        _digest_cache[key] = digest
+    return digest
 
-def upload_resumable(ip, port, token, path, progress=None, retries=3, chunk=262144, sleep=time.sleep):
+def _fast_conn(ip, port, timeout=30):
+    c = http.client.HTTPConnection(ip, port, timeout=timeout)
+    c.connect()
+    try:
+        c.sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+        c.sock.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 1 << 20)
+    except OSError:
+        pass
+    return c
+
+def upload_resumable(ip, port, token, path, progress=None, retries=3, chunk=4194304, sleep=time.sleep):
     size = os.path.getsize(path); name = os.path.basename(path)
     digest = sha256_file(path)
     q = "t=%s&name=%s&size=%d&sha256=%s" % (token, quote(name), size, digest)
@@ -30,7 +69,7 @@ def upload_resumable(ip, port, token, path, progress=None, retries=3, chunk=2621
             if status != 200: raise RuntimeError("receiver /has HTTP %s: %s" % (status, d))
             if d.get("has") and d.get("sha256", digest) == digest: return d["name"]
             offset = int(d.get("partial", 0) or 0)
-            c = http.client.HTTPConnection(ip, port, timeout=30)
+            c = _fast_conn(ip, port, timeout=30)
             try:
                 c.putrequest("POST", "/upload?%s&offset=%d" % (q, offset))
                 c.putheader("Content-Length", str(size - offset)); c.endheaders()
@@ -64,14 +103,14 @@ def upload_pyproject(ip, port, token, proj, path, rel=None, progress=None, timeo
     is_zip = path.lower().endswith(".zip")
     q = "t=%s&proj=%s&sha256=%s" % (token, quote(proj), digest)
     if not is_zip: q += "&rel=" + quote(rel or os.path.basename(path))
-    c = http.client.HTTPConnection(ip, port, timeout=timeout)
+    c = _fast_conn(ip, port, timeout=timeout)
     try:
         c.putrequest("POST", ("/pyzip?" if is_zip else "/pyfile?") + q)
         c.putheader("Content-Length", str(size)); c.endheaders()
         sent = 0
         with open(path, "rb") as f:
             while True:
-                b = f.read(65536)
+                b = f.read(1048576)
                 if not b: break
                 c.send(b); sent += len(b)
                 if progress: progress(sent, size)

@@ -47,7 +47,9 @@ STATES = {"idle": "غير متصل", "scanning": "جاري البحث...", "conn
           "ready": "متصل ✔", "disconnected": "انقطع الاتصال", "bt_off": "فعّل البلوتوث",
           "no_service": "الجهاز لا يحتوي الخدمة", "scan_failed": "فشل البحث",
           "perm_denied": "امنح صلاحية الموقع / الأجهزة القريبة للتطبيق", "location_off": "فعّل خدمة الموقع (GPS) ثم أعد الاتصال",
-          "error": "خطأ بلوتوث - أعد الاتصال"}
+          "error": "خطأ بلوتوث - أعد الاتصال", "enabling_notifications": "جارٍ تفعيل الإشعارات...",
+          "notification_setup_failed": "فشل تفعيل إشعارات البلوتوث - أعد الاتصال",
+          "write_failed": "فشلت كتابة بلوتوث - جارٍ الإصلاح"}
 F = {"font_name": APP_FONT} if os.path.exists(APP_FONT) else {}
 ALIGN = {"يمين": "right", "وسط": "center", "يسار": "left"}
 MODES = {"ثابت": "static", "شريط أخبار أفقي": "ticker_h", "شريط عمودي": "ticker_v", "وميض": "blink",
@@ -55,7 +57,7 @@ MODES = {"ثابت": "static", "شريط أخبار أفقي": "ticker_h", "شر
          "تلوين تلقائي (قوس قزح)": "color_cycle"}
 TDIRS = {"حركة من اليمين لليسار": "r2l", "حركة من اليسار لليمين": "l2r"}
 KINDS = {"image": "صورة", "video": "فيديو", "audio": "صوت"}
-TYPES = {"run_py": "تنفيذ بايثون", "set_bg": "خلفية المستقبل الثابتة", "layers": "تحديث النصوص والصور", "layer": "التحكم بطبقة", "apply_scene": "عرض مشهد", "apply_design": "عرض تصميم", "apply_playlist": "قائمة تشغيل", "clear": "مسح الشاشة",
+TYPES = {"idea": "الفكرة", "character": "الشخصية", "run_py": "تنفيذ بايثون", "py_stop": "إيقاف بايثون", "py_input": "إدخال بايثون", "set_bg": "خلفية المستقبل الثابتة", "layers": "تحديث النصوص والصور", "layer": "التحكم بطبقة", "apply_scene": "عرض مشهد", "apply_design": "عرض تصميم", "apply_playlist": "قائمة تشغيل", "clear": "مسح الشاشة",
          "hide": "إخفاء", "restore": "استعادة العرض", "ping": "اختبار اتصال", "reload": "إعادة تحميل",
          "next": "التالي", "prev": "السابق", "emergency": "رسالة طوارئ", "emergency_off": "إيقاف الطوارئ",
          "hello": "اتصال", "pair_begin": "اقتران", "pair_confirm": "تأكيد الاقتران", "status": "حالة جهاز العرض", "unpair": "إلغاء الاقتران", "brightness": "السطوع", "media": "تحكم بالتشغيل", "transition": "انتقال المشاهد", "store_project": "تجهيز مشروع", "play_project": "تشغيل مشروع", "command": "أمر نصي للمستقبل"}
@@ -1213,7 +1215,7 @@ class ProjectEditor(Page):
     def __init__(self, app):
         super().__init__(app, "project_edit", "محرر المشروع")
         self.p = None
-        self.name_l = L("", 30); self.body.add_widget(self.name_l)
+        self.idea_name_l = L("", 30); self.body.add_widget(self.idea_name_l)
         self.lst = scroll_grid(self.body)
         self.body.add_widget(B("+ إضافة المشهد الحالي من استوديو النصوص", self.add_scene, BLUE))
         r = BoxLayout(size_hint_y=None, height=dp(48), spacing=dp(4))
@@ -1226,7 +1228,7 @@ class ProjectEditor(Page):
     def refresh(self):
         self.lst.clear_widgets()
         if not self.p: return
-        self.name_l.text = T("المشروع: %s  (%d مشهد)" % (self.p.get("name", ""), len(self.p["scenes"])))
+        self.idea_name_l.text = T("المشروع: %s  (%d مشهد)" % (self.p.get("name", ""), len(self.p["scenes"])))
         for i, sc in enumerate(self.p["scenes"]):
             row = BoxLayout(size_hint_y=None, height=dp(48), spacing=dp(3))
             row.add_widget(L("%d. %s" % (i + 1, summary(sc)), halign="right"))
@@ -1324,10 +1326,49 @@ class CommandCenter(Page):
 
 
 class PyRunner(Page):
-    """Write or load a .py file and run it on the Receiver; the output shows on the Receiver screen and comes back here."""
+    """Code player: write code, run it, the screen shows on the Receiver
+    like a Python terminal, and you control it with Sender buttons."""
     SAMPLE = "import sys, time\nprint('Python', sys.version.split()[0])\nprint(time.strftime('%H:%M:%S'))\n"
+    EXAMPLES = {
+        "ستيك مان يتحرك": (
+            "x = 5\n"
+            "while True:\n"
+            "    print('\\033[H\\033[2J', end='')\n"
+            "    print(' ' * x + '\\033[1;93m O\\033[0m')\n"
+            "    print(' ' * x + '/|\\\\')\n"
+            "    print(' ' * x + '/ \\\\')\n"
+            "    print('4 يسار | 6 يمين | q خروج')\n"
+            "    c = input('اختر: ')\n"
+            "    if c == '4': x = max(0, x - 2)\n"
+            "    elif c == '6': x = min(30, x + 2)\n"
+            "    elif c == 'q': break\n"),
+        "سيارة تتحرك": (
+            "x = 0\n"
+            "while True:\n"
+            "    print('\\033[H\\033[2J', end='')\n"
+            "    print(' ' * x + '\\033[1;91m  ____\\033[0m')\n"
+            "    print(' ' * x + ' /|_||_\\\\___')\n"
+            "    print(' ' * x + '(   _    _   )')\n"
+            "    print(' ' * x + ' =\\033[1;97mO\\033[0m--------\\033[1;97mO\\033[0m=')\n"
+            "    print('4 يسار | 6 يمين | q خروج')\n"
+            "    c = input('اختر: ')\n"
+            "    if c == '4': x = max(0, x - 3)\n"
+            "    elif c == '6': x = min(24, x + 3)\n"
+            "    elif c == 'q': break\n"),
+        "تخمين الرقم": (
+            "import random\n"
+            "n = random.randint(1, 20)\n"
+            "print('خمّن رقماً من 1 إلى 20')\n"
+            "while True:\n"
+            "    g = int(input('رقمك: '))\n"
+            "    if g < n: print('أكبر')\n"
+            "    elif g > n: print('أصغر')\n"
+            "    else:\n"
+            "        print('\\033[1;92mأحسنت! الرقم', n, '\\033[0m')\n"
+            "        break\n"),
+    }
     def __init__(self, app):
-        super().__init__(app, "pyrun", "تنفيذ بايثون على جهاز العرض")
+        super().__init__(app, "pyrun", "مشغّل كود بايثون")
         g = scroll_grid(self.body)
         g.add_widget(L("يُنفَّذ الكود داخل جهاز العرض تلقائياً (بعد الاقتران وتفعيل «بايثون» على جهاز العرض) وتظهر النتيجة على شاشته وهنا.", 56, font_size="13sp"))
         self.fname = TI("script.py", "اسم الملف", h=44); g.add_widget(self.fname)
@@ -1338,6 +1379,32 @@ class PyRunner(Page):
         self.show = TI("30", "مدة العرض (0 = حتى الإغلاق)", h=48, input_filter="int"); row.add_widget(self.show)
         g.add_widget(row)
         g.add_widget(B("تشغيل على جهاز العرض", self.run, GREEN))
+        g.add_widget(B("إيقاف برنامج بايثون العالق", lambda: app.send("py_stop", {}), RED))
+        in_row = BoxLayout(size_hint_y=None, height=dp(48), spacing=dp(6))
+        self.py_in = TI("", "إدخال للبرنامج input()", h=48); in_row.add_widget(self.py_in)
+        in_row.add_widget(B("إرسال إدخال", lambda: app.send("py_input", {"text": self.py_in.text}), BLUE, 48, 0.35))
+        g.add_widget(in_row)
+        g.add_widget(SEC("أزرار التحكم بالبرنامج"))
+        pad = GridLayout(cols=3, size_hint_y=None, height=dp(168), spacing=dp(6))
+        for label, value in (("", None), ("▲ 8", "8"), ("", None),
+                             ("◀ 4", "4"), ("إدخال", ""), ("6 ▶", "6"),
+                             ("", None), ("▼ 2", "2"), ("", None)):
+            if value is None:
+                pad.add_widget(Label(text=""))
+            else:
+                pad.add_widget(B(label, lambda v=value: app.send("py_input", {"text": v}), BLUE, 52))
+        g.add_widget(pad)
+        row = GridLayout(cols=5, size_hint_y=None, height=dp(48), spacing=dp(6))
+        for label, value in (("W", "w"), ("A", "a"), ("S", "s"), ("D", "d"), ("خروج q", "q")):
+            row.add_widget(B(label, lambda v=value: app.send("py_input", {"text": v}), GREY, 48))
+        g.add_widget(row)
+        row = GridLayout(cols=4, size_hint_y=None, height=dp(48), spacing=dp(6))
+        for label, value in (("نعم y", "y"), ("لا n", "n"), ("1", "1"), ("2", "2")):
+            row.add_widget(B(label, lambda v=value: app.send("py_input", {"text": v}), GREY, 48))
+        g.add_widget(row)
+        self.example = SP(T("أمثلة جاهزة"), [T("أمثلة جاهزة")] + [T(k) for k in self.EXAMPLES])
+        self.example.bind(text=self._load_example)
+        g.add_widget(self.example)
         g.add_widget(B("اختيار ملف .py من هذا الجوال", self.load, BLUE))
         g.add_widget(B("مسح الكود", lambda: setattr(self.code, "text", ""), GREY))
         g.add_widget(SEC("ملف أو مشروع كبير (عبر الواي فاي)"))
@@ -1354,6 +1421,14 @@ class PyRunner(Page):
         self.out.bind(width=lambda w, v: setattr(w, "text_size", (v, None)))
         self.out.bind(texture_size=lambda w, v: setattr(w, "height", max(dp(160), v[1] + dp(12))))
         g.add_widget(self.out)
+
+    def _load_example(self, _inst, value):
+        for name, code in self.EXAMPLES.items():
+            if T(name) == value:
+                self.code.text = code
+                self.secs.text = "120"
+                self.app.toast("حُمّل المثال: " + name + " — اضغط تشغيل")
+                return
 
     def _int(self, ti, default, lo, hi):
         try: return max(lo, min(hi, int(ti.text)))
@@ -1411,7 +1486,9 @@ class PyRunner(Page):
         self.app.pick_local("*", got)
 
     def show_result(self, ok, text):
-        self.out.text = ("✔ " if ok else "✘ ") + "\n".join(T(l) for l in (text or "").split("\n"))
+        import re as _re
+        clean = _re.sub(r"\x1b\[[0-9;?]*[A-Za-z]", "", text or "")
+        self.out.text = ("✔ " if ok else "✘ ") + "\n".join(T(l) for l in clean.split("\n"))
         self.out.color = (0.5, 1, 0.7, 1) if ok else (1, 0.55, 0.5, 1)
 
 
@@ -1451,6 +1528,10 @@ class Devices(Page):
         self.auto = B("", app.toggle_auto, GREY); self.body.add_widget(self.auto)
         self.body.add_widget(B("اقتران آمن (تشفير)", app.start_pairing, BLUE)); self.body.add_widget(B("إلغاء الاقتران", app.unpair, GREY))
         self.body.add_widget(B("حالة جهاز العرض (البطارية والمساحة)", lambda: app.send("status", {}), GREY))
+        self.body.add_widget(B("نسيان المستقبل المقترن (للاتصال بجهاز آخر)", app.forget_receiver, RED))
+        self.body.add_widget(B("إصلاح الاتصال بضغطة واحدة", app.repair_connection, GREEN))
+        self.vol = B("", self.toggle_volume_nav, GREY); self.body.add_widget(self.vol)
+        self.body.add_widget(B("مسح سجل الأخطاء", self.clear_log, GREY))
         self.logv = Label(**F, color=TH.TEXT_RGBA, halign="right", valign="top", size_hint_y=None)
         self.logv.bind(texture_size=lambda i, v: setattr(i, "height", v[1]),
                        width=lambda i, v: setattr(i, "text_size", (v, None)))
@@ -1461,10 +1542,19 @@ class Devices(Page):
         self.app.connect()
         self.refresh()
 
+    def toggle_volume_nav(self):
+        s = self.app.store.d["settings"]
+        s["volume_nav"] = not s.get("volume_nav", True)
+        self.app.store.save(); self.refresh()
+
+    def clear_log(self):
+        self.app.store.d["log"] = []
+        self.refresh()
+
     def on_pre_enter(self, *a):
         self.refresh()
         if self._status_event is None:
-            self._status_event = Clock.schedule_interval(lambda dt: self.refresh(), 0.5)
+            self._status_event = Clock.schedule_interval(lambda dt: self.refresh(), 1.0)
 
     def on_leave(self, *a):
         if self._status_event is not None:
@@ -1477,6 +1567,7 @@ class Devices(Page):
         age = ("  |  آخر رد: منذ %d ث" % int(time.time() - self.app.last_ack)) if self.app.last_ack else ""
         self.info.text = T("الحالة: " + self.app.status_text() + "  |  الاقتران: " + link + age + "\n" + wifi)
         self.auto.text = T("اتصال تلقائي عند الفتح: " + ("تشغيل" if self.app.store.d["settings"].get("auto_connect") else "إيقاف"))
+        self.vol.text = T("أزرار الصوت للتنقل بين المشاهد: " + ("تشغيل" if self.app.store.d["settings"].get("volume_nav", True) else "إيقاف"))
         self.logv.text = "\n".join(T(x["t"][11:] + " " + x["m"]) for x in self.app.store.d["log"][-40:][::-1])
 
 class Fonts(Page):
@@ -2198,6 +2289,31 @@ class Workspace(Screen):
         quick.add_widget(B("إرسال فيديو", lambda: app.quick_media("video"), BLUE, 60))
         quick.add_widget(B("إرسال صوت", lambda: app.quick_media("audio"), BLUE, 60))
         root.add_widget(quick)
+        # Transition control: how the old image leaves when a new one arrives.
+        trans_row = BoxLayout(size_hint_y=None, height=dp(46), spacing=dp(4))
+        trans_row.add_widget(L("انتقال الصور", 46, size_hint_x=.30))
+        saved_mode = app.store.d["settings"].get("transition_mode", "fade")
+        saved_ms = app.store.d["settings"].get("transition_ms", 700)
+        mode_label = next((k for k, m in TRANS.items() if m == saved_mode), "تلاشي")
+        speed_label = {300: "سريع", 700: "متوسط", 1400: "بطيء"}.get(saved_ms, "متوسط")
+        self.trans_mode = SP(T(mode_label), [T(k) for k in TRANS], size_hint_x=.42)
+        self.trans_speed = SP(T(speed_label), [T("سريع"), T("متوسط"), T("بطيء")], size_hint_x=.28)
+        def send_transition(*_a):
+            mode = next((m for k, m in TRANS.items() if T(k) == self.trans_mode.text), "fade")
+            ms = {"سريع": 300, "متوسط": 700, "بطيء": 1400}.get(
+                next((k for k in ("سريع", "متوسط", "بطيء") if T(k) == self.trans_speed.text), "متوسط"), 700)
+            app.store.d["settings"]["transition_mode"] = mode
+            app.store.d["settings"]["transition_ms"] = ms
+            app.store.save()
+            if app.is_ready():
+                app.send("transition", {"mode": mode, "ms": ms})
+        self.trans_mode.bind(text=send_transition)
+        self.trans_speed.bind(text=send_transition)
+        trans_row.add_widget(self.trans_mode); trans_row.add_widget(self.trans_speed)
+        root.add_widget(trans_row)
+        root.add_widget(B("إزالة الصورة / الفيديو / النص من الشاشة",
+                          lambda: confirm("إزالة المحتوى المعروض الآن من شاشة المستقبل؟",
+                                          lambda: app.send("clear", {})), RED, 48))
         self.pvbox = FloatLayout()
         self.pv = DragFloat(size_hint=(None, None)); self.pv.on_drop = self.drop; self.pv.on_pinch = self.pinch; self._pz = None
         with self.pv.canvas.before:
@@ -2741,7 +2857,7 @@ class Workspace(Screen):
         box.add_widget(B("صورة الخلفية", lambda: a.choose_media("image", a.set_receiver_bg_image), BLUE))
         box.add_widget(L("ملاءمة الصورة مع الشاشة (يقيس الجهاز شاشته تلقائياً):", 30, font_size="13sp"))
         row = BoxLayout(size_hint_y=None, height=dp(44), spacing=dp(4))
-        for n, f in (("تغطية الشاشة", "cover"), ("الصورة كاملة", "contain"), ("تمديد", "fill")):
+        for n, f in (("تلقائي يملأ الشاشة", "auto"), ("تغطية الشاشة", "cover"), ("الصورة كاملة", "contain"), ("تمديد", "fill")):
             row.add_widget(B(n, lambda f=f, n=n: (a.store.d["settings"].__setitem__("bg_fit", f), a.set_receiver_bg({"kind": "fit", "fit": f}), a.toast(n)), BLUE, 44))
         box.add_widget(row)
         box.add_widget(B("إزالة الخلفية الثابتة", lambda: a.set_receiver_bg({"kind": "none"}), GREY))
@@ -3180,12 +3296,12 @@ class PaperStudio(Page):
         super().__init__(app, "paper", "ورقة الآلة الكاتبة")
         import paperlogic as PL
         self.PL = PL
-        self.names = {T(PL.STYLES[k]["name"]): k for k in PL.STYLE_ORDER}
+        self.idea_names = {T(PL.STYLES[k]["name"]): k for k in PL.STYLE_ORDER}
         g = scroll_grid(self.body)
         g.add_widget(L("اكتب النص كاملاً ثم اضغط إرسال: يكتبه جهاز العرض حرفاً حرفاً على الورقة مع أصوات الآلة الكاتبة إلى أن ينتهي أو توقفه أنت.", 56, font_size="13sp"))
         self.txt = TI("", "اكتب النص هنا كاملاً...", ml=True, h=170); g.add_widget(self.txt)
         g.add_widget(SEC("الورقة"))
-        self.style_sp = SP(T(PL.STYLES["lamp"]["name"]), list(self.names)); self.style_sp.bind(text=lambda *_: self.preview()); g.add_widget(self.style_sp)
+        self.style_sp = SP(T(PL.STYLES["lamp"]["name"]), list(self.idea_names)); self.style_sp.bind(text=lambda *_: self.preview()); g.add_widget(self.style_sp)
         row = BoxLayout(size_hint_y=None, height=dp(44), spacing=dp(6))
         self.font_sp = SP(T("الافتراضي"), [T(k) for k in V8_FONT]); row.add_widget(self.font_sp)
         self.lamp_sp = SP(T("حسب الورقة"), [T(k) for k in self.LAMP]); row.add_widget(self.lamp_sp)
@@ -3214,7 +3330,7 @@ class PaperStudio(Page):
         self.pview = None
 
     def cfg(self, preview=False):
-        k = self.names.get(self.style_sp.text, "lamp")
+        k = self.idea_names.get(self.style_sp.text, "lamp")
         by = lambda m, sp: next((v for kk, v in m.items() if T(kk) == sp.text), None)
         return {"text": self.txt.text, "style": k, "speed": int(self.speed.value), "size": round(float(self.fsize.value), 1),
                 "font": next((n for n in V8_FONT if T(n) == self.font_sp.text and V8_FONT[n]), ""),
@@ -3277,7 +3393,7 @@ class LivePage(Page):
         self.scores = TI(hint="النقاط (سطر لكل شخص: الاسم = النقاط)", ml=True, h=90); g.add_widget(self.scores)
         g.add_widget(B("عرض لوحة النقاط", lambda: self.send_live(livekit.scores_scene(self.scores.text)), BLUE, 56))
         g.add_widget(SEC("قرعة — اختيار فائز عشوائي"))
-        self.names = TI(hint="أسماء المشاركين (سطر لكل اسم)", ml=True, h=110); g.add_widget(self.names)
+        self.idea_names = TI(hint="أسماء المشاركين (سطر لكل اسم)", ml=True, h=110); g.add_widget(self.idea_names)
         g.add_widget(B("اختيار الفائز وعرض القرعة", self.send_raffle, GREEN, 64))
         g.add_widget(L("تذكير: هاتف البث يعرض فقط، وأنت تتحكم من هنا دون أن تظهر. تأكد أن الجهازين على نفس الواي فاي لرفع الصور والفيديو.", 64, font_size="13sp"))
 
@@ -3305,12 +3421,116 @@ class LivePage(Page):
         self.send_live(livekit.quiz_answer_scene(self.q_text.text, self.q_answer.text))
 
     def send_raffle(self):
-        names = livekit.parse_names(self.names.text)
+        names = livekit.parse_names(self.idea_names.text)
         if len(names) < 2: return self.app.toast("اكتب اسمين على الأقل للمشاركين")
         winner = livekit.pick_winner(names)
         self.app.toast("الفائز: " + winner)
         self.send_live(livekit.raffle_scene(names, winner))
 
+
+class CharacterPage(Page):
+    """Drive a stickman or a car on the Receiver screen from the Sender."""
+    def __init__(self, app):
+        super().__init__(app, "character", "ستيك مان / سيارة")
+        g = scroll_grid(self.body)
+        self.kind = SP(T("ستيك مان"), [T("ستيك مان"), T("سيارة")])
+        g.add_widget(self.kind)
+        def cmd(action, **kw):
+            kind = "car" if self.kind.text == T("سيارة") else "stickman"
+            app.send("character", {"kind": kind, "action": action, **kw})
+        self.cmd = cmd
+        row = GridLayout(cols=2, size_hint_y=None, height=dp(56), spacing=dp(6))
+        row.add_widget(B("إظهار", lambda: cmd("show"), GREEN, 56))
+        row.add_widget(B("إخفاء", lambda: cmd("hide"), RED, 56))
+        g.add_widget(row)
+        row = GridLayout(cols=3, size_hint_y=None, height=dp(64), spacing=dp(6))
+        row.add_widget(B("◀ يسار", lambda: cmd("left"), BLUE, 64))
+        row.add_widget(B("قفز / بوق", lambda: cmd("jump"), BLUE, 64))
+        row.add_widget(B("يمين ▶", lambda: cmd("right"), BLUE, 64))
+        g.add_widget(row)
+        row = GridLayout(cols=4, size_hint_y=None, height=dp(52), spacing=dp(6))
+        row.add_widget(B("تلويح", lambda: cmd("wave"), GREY, 52))
+        row.add_widget(B("رقص", lambda: cmd("dance"), GREY, 52))
+        row.add_widget(B("جلوس", lambda: cmd("sit"), GREY, 52))
+        row.add_widget(B("إيقاف", lambda: cmd("idle"), GREY, 52))
+        g.add_widget(row)
+        row = GridLayout(cols=3, size_hint_y=None, height=dp(52), spacing=dp(6))
+        row.add_widget(B("تغيير اللون", lambda: cmd("color"), GREY, 52))
+        row.add_widget(B("تكبير", lambda: cmd("bigger"), GREY, 52))
+        row.add_widget(B("تصغير", lambda: cmd("smaller"), GREY, 52))
+        g.add_widget(row)
+        self.speech = TI("", "ماذا يقول؟", h=48); g.add_widget(self.speech)
+        g.add_widget(B("قلها على الشاشة", lambda: cmd("say", text=self.speech.text), GREEN))
+
+class IdeaStudio(Page):
+    """Create your own animated ideas and control them on the Receiver."""
+    SYMBOLS = ["★", "♥", "●", "▲", "◆", "✿", "☀", "☾", "⚽", "🚀", "🎈", "👑"]
+    MOTIONS = {"نطّاط": "bounce", "دوران": "spin", "طفو": "float",
+               "اهتزاز": "shake", "تكبير وتصغير": "zoom", "ثابت": "still"}
+    COLORS = {"أبيض": "#FFFFFF", "ذهبي": "#FFD54F", "أخضر": "#50FA7B",
+              "وردي": "#FF79C6", "سماوي": "#8BE9FD", "أحمر": "#FF5555"}
+    def __init__(self, app):
+        super().__init__(app, "ideas", "استوديو الأفكار")
+        g = scroll_grid(self.body)
+        g.add_widget(L("صمّم فكرتك: اسم ورمز ونص ولون وحركة، احفظها، ثم اعرضها وتحرّك بها على شاشة المستقبل.", 52, font_size="13sp"))
+        self.idea_name = TI("", "اسم الفكرة", h=46); g.add_widget(self.idea_name)
+        row = GridLayout(cols=3, size_hint_y=None, height=dp(50), spacing=dp(6))
+        self.symbol = SP(self.SYMBOLS[0], self.SYMBOLS); row.add_widget(self.symbol)
+        self.motion = SP(T("نطّاط"), [T(k) for k in self.MOTIONS]); row.add_widget(self.motion)
+        self.color = SP(T("ذهبي"), [T(k) for k in self.COLORS]); row.add_widget(self.color)
+        g.add_widget(row)
+        self.text = TI("", "النص الذي يظهر مع الفكرة", h=46); g.add_widget(self.text)
+        row = GridLayout(cols=2, size_hint_y=None, height=dp(52), spacing=dp(6))
+        row.add_widget(B("حفظ الفكرة", self.save_idea, BLUE, 52))
+        row.add_widget(B("عرض على المستقبل", lambda: self.cmd("show"), GREEN, 52))
+        g.add_widget(row)
+        self.saved = SP(T("أفكاري المحفوظة"), [T("أفكاري المحفوظة")]); g.add_widget(self.saved)
+        self.saved.bind(text=self._load_saved)
+        row = GridLayout(cols=4, size_hint_y=None, height=dp(56), spacing=dp(6))
+        row.add_widget(B("◀", lambda: self.cmd("left"), BLUE, 56))
+        row.add_widget(B("▶", lambda: self.cmd("right"), BLUE, 56))
+        row.add_widget(B("▲", lambda: self.cmd("up"), BLUE, 56))
+        row.add_widget(B("▼", lambda: self.cmd("down"), BLUE, 56))
+        g.add_widget(row)
+        row = GridLayout(cols=4, size_hint_y=None, height=dp(52), spacing=dp(6))
+        row.add_widget(B("إيقاف", lambda: self.cmd("idle"), GREY, 52))
+        row.add_widget(B("إخفاء", lambda: self.cmd("hide"), RED, 52))
+        row.add_widget(B("تكبير", lambda: self.cmd("bigger"), GREY, 52))
+        row.add_widget(B("تصغير", lambda: self.cmd("smaller"), GREY, 52))
+        g.add_widget(row)
+        self.speech = TI("", "ماذا تقول الفكرة؟", h=46); g.add_widget(self.speech)
+        g.add_widget(B("قلها على الشاشة", lambda: self.cmd("say", text=self.speech.text), GREEN))
+        self.refresh_saved()
+
+    def idea(self):
+        motion = next((v for k, v in self.MOTIONS.items() if T(k) == self.motion.text), "bounce")
+        color = next((v for k, v in self.COLORS.items() if T(k) == self.color.text), "#FFD54F")
+        return {"name": self.idea_name.text.strip() or "فكرة", "symbol": self.symbol.text,
+                "text": self.text.text.strip(), "color": color, "motion": motion,
+                "size": 1.0, "speed": 1.0}
+
+    def cmd(self, action, **kw):
+        self.app.send("idea", {"action": action, "idea": self.idea(), **kw})
+
+    def save_idea(self):
+        idea = self.idea()
+        ideas = self.app.store.d.setdefault("ideas", [])
+        ideas[:] = [i for i in ideas if i.get("name") != idea["name"]] + [idea]
+        self.app.store.save(); self.refresh_saved()
+        self.app.toast("حُفظت الفكرة: " + idea["name"])
+
+    def refresh_saved(self):
+        names = [i.get("name", "فكرة") for i in self.app.store.d.get("ideas", [])]
+        self.saved.values = [T("أفكاري المحفوظة")] + [T(n) for n in names]
+
+    def _load_saved(self, _inst, value):
+        for idea in self.app.store.d.get("ideas", []):
+            if T(idea.get("name", "")) == value:
+                self.idea_name.text = idea.get("name", "")
+                self.symbol.text = idea.get("symbol", "★")
+                self.text.text = idea.get("text", "")
+                self.app.toast("حُمّلت الفكرة: " + idea.get("name", ""))
+                return
 
 class SenderApp(App):
     def build(self):
@@ -3326,6 +3546,8 @@ class SenderApp(App):
         self.level = 1.0; self.pad_hidden = False; self.media_state = {}
         self.ra = Reassembler(); self.pending = {}; self.fired = set(); self.msg = ""
         self.pend_t = {}; self.lat = None; self.last_ack = 0.0; self.hb_t = 0.0; self.hb_miss = 0; self.link_notes = 0
+        try: Window.bind(on_keyboard=self._on_volume_key)
+        except Exception: pass
         root = FloatLayout()
         self.bgimg = Image(allow_stretch=True, keep_ratio=False, size_hint=(1, 1), opacity=0)
         self.dim = Widget(size_hint=(1, 1), opacity=0)
@@ -3350,6 +3572,8 @@ class SenderApp(App):
         self.proj_edit = ProjectEditor(self)
         pages = [
             ("livekit", "بث تيك توك — دون ظهور", LivePage(self)),
+            ("character", "ستيك مان / سيارة", CharacterPage(self)),
+            ("ideas", "استوديو الأفكار", IdeaStudio(self)),
             ("content", "مدير المحتوى المتقدم", ContentHub(self)),
             ("text_manager", "إدارة النصوص", TextHub(self)),
             ("design_hub", "استديو التصميم", DesignHub(self)),
@@ -3424,6 +3648,32 @@ class SenderApp(App):
     # navigation / helpers
     def go(self, k): self.sm.current = ("all" if k == "home" and not self.ws else k)
     def toast(self, m): self.msg = m; self.status.text = T(m)
+    def log_error(self, m):
+        try:
+            self.store.log("⚠ " + str(m))
+        except Exception:
+            pass
+        self.toast(m)
+    def repair_connection(self):
+        """One tap: drop stale state and reconnect to the paired Receiver."""
+        self.store.log("إصلاح الاتصال بطلب المستخدم")
+        self.disconnect()
+        self.rinfo = None; self.said_hello = False
+        self.hb_miss = 0; self.rc_wait = 2.0
+        try:
+            self.wifi_bind(force=True)
+        except Exception:
+            pass
+        Clock.schedule_once(lambda dt: self.connect(), 0.6)
+        self.toast("جارٍ إصلاح الاتصال: فصل ثم إعادة اتصال بالمستقبل المقترن…")
+    def _on_volume_key(self, _win, key, *_a):
+        if not self.store.d["settings"].get("volume_nav", True):
+            return False
+        if key in (24, 1073741952):          # volume up -> next scene
+            self.send("next", {}); return True
+        if key in (25, 1073741953):          # volume down -> previous scene
+            self.send("prev", {}); return True
+        return False
     def toast_later(self, m): Clock.schedule_once(lambda dt: self.toast(m), 0)
     def scan_fonts(self):
         self.fonts = {}
@@ -3645,11 +3895,22 @@ class SenderApp(App):
             if self.store.d["settings"].get("auto_connect"): self.connect()
         except Exception as e: self.status.text = T("خطأ البلوتوث: %s" % e)
 
+    def pinned_identity(self):
+        """Fingerprint of the paired Receiver, or "" before pairing."""
+        if self.sec.rid and (self.sec.sess or self.sec.rid in self.sec.raw):
+            return SF.identity_data(self.sec.rid)
+        return ""
+
+    def forget_receiver(self):
+        self.disconnect()
+        self.sec.forget()
+        self.toast("تم نسيان المستقبل المقترن — يمكنك الآن الاتصال بجهاز آخر")
+
     def connect(self):
         self.want = True; self.rc_wait = 2.0
         if self.ble:
             try:
-                self.ble.connect()
+                self.ble.connect(self.pinned_identity())
                 self.toast("جارٍ البحث عن جهاز Receiver عبر البلوتوث...")
             except Exception as e:
                 self.toast("تعذر بدء البحث: %s" % e)
@@ -3657,15 +3918,31 @@ class SenderApp(App):
             self.toast("خدمة البلوتوث لم تجهز بعد؛ أغلق التطبيق وافتحه مجدداً")
     def disconnect(self):
         self.want = False
+        self.pending.clear(); self.waiters.clear(); self.pend_t.clear()
+        self.rinfo = None; self.said_hello = False; self.msg = ""
         if self.ble:
             try: self.ble.close()
             except Exception as e: print("close:", e)
     def toggle_auto(self):
         s = self.store.d["settings"]; s["auto_connect"] = not s.get("auto_connect"); self.store.save()
         self.toast("الاتصال التلقائي: " + ("تشغيل" if s["auto_connect"] else "إيقاف"))
+    def resolve_ip(self):
+        """Hotspot and Wi-Fi Direct together: probe every candidate address
+        and keep the one that actually answers."""
+        r = self.rinfo
+        if not r:
+            return
+        ips = r.get("ips") or [r.get("ip", "")]
+        if len(ips) > 1:
+            self.wifi_bind(force=True)
+            chosen = transfer.choose_reachable_ip(ips, r["port"], r["token"])
+            if chosen:
+                r["ip"] = chosen
+
     def rcall(self, method, path):
         r = self.rinfo
         if not r: raise RuntimeError("اتصل أولاً")
+        self.resolve_ip()
         self.wifi_bind()
         c = http.client.HTTPConnection(r["ip"], r["port"], timeout=15)
         try:
@@ -3676,11 +3953,12 @@ class SenderApp(App):
         st = self.ble_state(); now = time.time()
         if st != self._st: self._st, self._st_t = st, now
         if st == "ready": self.rc_wait = 2.0; return
-        stuck = st in ("scanning", "connecting") and now - self._st_t > 25
+        stuck = (st in ("scanning", "connecting") and now - self._st_t > 25) or \
+                (st in ("enabling_notifications", "notification_setup_failed", "write_failed") and now - self._st_t > 10)
         if self.want and (stuck or st in ("disconnected", "scan_failed", "no_service", "idle", "error", "location_off", "perm_denied", "bt_off")) and now >= self.rc_next:
             self.rc_next = now + self.rc_wait; self.rc_wait = min(30.0, self.rc_wait * 2)
             self._st_t = now
-            try: self.ble.connect()                      # a Java exception here used to close the whole app
+            try: self.ble.connect(self.pinned_identity())  # a Java exception here used to close the whole app
             except Exception as e: print("reconnect:", e)
 
     def tick(self, dt):
@@ -3689,19 +3967,36 @@ class SenderApp(App):
             import crashguard, traceback; crashguard.record("tick failed:\n" + traceback.format_exc())
 
     def _tick(self, dt):
-        if not self.pending: self.status.text = T(self.msg or self.status_text())
+        if not self.pending:
+            txt = T(self.msg or self.status_text())
+            if txt != self.status.text:
+                self.status.text = txt
         self.auto_reconnect()
         now_t = time.time(); self.check_pending(now_t); self.heartbeat(now_t)
         ready = self.is_ready()
-        if ready and not self.said_hello:
-            self.said_hello = True; self.send("hello", {})
-        if not ready: self.said_hello = False
+        if ready and (not self.said_hello or (not self.rinfo and now_t - getattr(self, "_hello_t", 0) > 8)
+                      or (not self.pending and now_t - getattr(self, "_hello_t", 0) > 90)):
+            self.said_hello = True; self._hello_t = now_t; self.send("hello", {})
+        if not ready:
+            self.said_hello = False
+            if self.ble_state() in ("disconnected", "idle", "error", "no_service"):
+                self.rinfo = None
         for _ in range(20):
             raw = self.ble.poll()
             if raw is None: break
             m = self.sec.open_frame(self.ra.feed(to_bytes(raw)))        # V9: decrypts frames, ignores forged/replayed ones
             if m and m.get("t") == "ack":
                 d = m["d"]; self.last_ack = time.time(); self.pend_t.pop(d.get("id"), None)
+                # A pairing ack carries the Receiver's NEW Wi-Fi token (it
+                # rotates on pairing). Adopt ip/port/token BEFORE the waiter
+                # runs, otherwise media uploads keep using the old token and
+                # the Receiver rejects every photo/video/audio upload (403)
+                # until a reconnect/hello happens to refresh rinfo.
+                trusted = bool(m.get("_secure")) or d.get("id") in self.waiters or d.get("id") in self.pending
+                if d.get("ip") and trusted:
+                    tok = d.get("token") or (self.rinfo or {}).get("token", "")
+                    ips = [x for x in str(d.get("ips") or d["ip"]).split(",") if x]
+                    self.rinfo = {"ip": d["ip"], "ips": ips, "port": d.get("port", 8765), "token": tok}; self.wifi_bind()
                 waiter = self.waiters.pop(d.get("id"), None)
                 if waiter: self.pending.pop(d.get("id"), None); waiter(d); continue
                 what = self.pending.pop(d.get("id"), None)
@@ -3713,8 +4008,6 @@ class SenderApp(App):
                     try: self.media_state = json.loads(d["media"]); self.sm.get_screen("rbrowser").show_state()
                     except Exception: pass
                 if what == TYPES["media"]: continue
-                if d.get("ip"):
-                    self.rinfo = {"ip": d["ip"], "port": d.get("port", 8765), "token": d.get("token", "")}; self.wifi_bind()
                 try:
                     sw, sh = d.get("screen", [0, 0])
                     if sw > 0 and sh > 0: self.screen_ratio = sw / float(sh)          # preview has the Receiver's real shape
@@ -3730,7 +4023,12 @@ class SenderApp(App):
                     except Exception: pass
                 if what:
                     ok = d.get("ok"); self.store.log(("✔ " if ok else "✘ ") + what)
-                    if what == TYPES["hello"]: self.msg = "متصل ✔" + ("  |  " + self.rinfo["ip"] if self.rinfo else "")
+                    if what == TYPES["hello"]:
+                        self.msg = "متصل ✔" + ("  |  " + self.rinfo["ip"] if self.rinfo else "")
+                        saved = self.store.d["settings"]
+                        if saved.get("transition_mode"):
+                            self.send("transition", {"mode": saved["transition_mode"],
+                                                     "ms": saved.get("transition_ms", 700)})
                     elif what == TYPES["run_py"]: self.msg = "انتهى التنفيذ ✔" if ok else "انتهى التنفيذ بخطأ"
                     elif result_text: self.msg = result_text
                     else: self.msg = "تم الاستلام والاعتماد ✔" if ok else "رفض جهاز العرض الأمر"
@@ -3756,8 +4054,8 @@ class SenderApp(App):
         except Exception as e:
             self.pending.pop(mid, None); self.waiters.pop(mid, None)
             self.toast("فشل الإرسال: %s" % e); return False
-        if type_ != "media": self.pend_t[mid] = {"t": time.time(), "t0": time.time(), "env": env, "data": data,
-                                                  "secure": secure, "tries": 0, "type": type_, "hb": type_ == "ping"}
+        self.pend_t[mid] = {"t": time.time(), "t0": time.time(), "env": env, "data": data,
+                            "secure": secure, "tries": 0, "type": type_, "hb": type_ == "ping"}
         if type_ != "media": self.store.log("→ " + TYPES.get(type_, type_))
         if type_ not in ("hello", "media", "ping"): self.status.text = T("جاري الإرسال...")
         return True
@@ -3769,6 +4067,8 @@ class SenderApp(App):
             if mid not in self.pending: self.pend_t.pop(mid, None); continue
             limit = 20.0 if info["type"] in self.SLOW_TYPES else 6.0
             if now - info["t"] <= limit: continue
+            if info["type"] == "media":
+                self.pending.pop(mid, None); self.waiters.pop(mid, None); self.pend_t.pop(mid, None); continue
             if info["tries"] < 1 and not info["hb"] and self.is_ready():
                 info["tries"] += 1; info["t"] = now
                 try:
@@ -3790,7 +4090,13 @@ class SenderApp(App):
 
     def heartbeat(self, now):
         """Silent ping every ~10 s while idle: measures latency and detects a link that is 'connected' but dead."""
-        if not self.is_ready() or self.pending or now - self.hb_t < 10: return
+        if not self.is_ready() or now - self.hb_t < 10: return
+        if self.hb_miss >= 3:
+            self.hb_miss = 0; self.toast("الاتصال متجمد — جارٍ إعادة الاتصال")
+            try: self.ble.close()
+            except Exception: pass
+            self.want = True; self.rc_next = 0.0; self.rc_wait = 2.0; return
+        if self.pending: return
         self.hb_t = now; t0 = now
         if now - getattr(self, "_status_t", 0.0) >= 60:      # battery/storage watch, once a minute
             self._status_t = now
@@ -3798,11 +4104,6 @@ class SenderApp(App):
         def got(d):
             self.lat = int((time.time() - t0) * 1000); self.last_ack = time.time(); self.hb_miss = 0
         self.send("ping", {}, waiter=got)
-        if self.hb_miss >= 3:                              # three silent pings in a row -> the link is frozen: reconnect
-            self.hb_miss = 0; self.toast("الاتصال متجمد — جارٍ إعادة الاتصال")
-            try: self.ble.close()
-            except Exception: pass
-            self.want = True; self.rc_next = 0.0; self.rc_wait = 2.0
 
     def _check_receiver_health(self, d):
         now = time.time()
@@ -3855,7 +4156,7 @@ class SenderApp(App):
     def unpair(self):
         if self.sec.sess and self.is_ready():
             confirm("إلغاء الاقتران وإعادة جهاز العرض للوضع المفتوح؟",
-                    lambda: self.send("unpair", {}, waiter=lambda d: (self.sec.forget(), self.toast("تم إلغاء الاقتران")) if d.get("ok") else self.toast(str(d.get("result", "فشل")))))
+                    lambda: self.send("unpair", {}, waiter=lambda d: (self.sec.forget(), setattr(self, "rinfo", None), self.toast("تم إلغاء الاقتران")) if d.get("ok") else self.toast(str(d.get("result", "فشل")))))
         else:
             confirm("حذف مفتاح الاقتران من هذا الجهاز فقط؟ (إن بقي جهاز العرض مقترناً فاحذف بياناته من الإعدادات)",
                     lambda: (self.sec.forget(), self.toast("تم حذف المفتاح محلياً")))
@@ -3874,7 +4175,10 @@ class SenderApp(App):
             uri = intent.getData().toString()
             self.toast("جاري نسخ الملف...")
             def work():
-                name = str(self.mh.copyUri(self.act, uri, self.mdir))
+                try:
+                    name = str(self.mh.copyUri(self.act, uri, self.mdir))
+                except Exception as e:
+                    return self.toast_later("تعذر نسخ الملف من المعرض: %s" % e)
                 if not name:
                     return self.toast_later("تعذر قراءة الملف. جرّب ملفاً آخر أو امنح التطبيق صلاحية الصور والفيديو")
                 err = livekit.media_error(name, kind) if kind in livekit.SUPPORTED else None
@@ -3925,9 +4229,13 @@ class SenderApp(App):
         p = popup("معرض جهاز العرض", box, (0.94, 0.85)); g = scroll_grid(box)
         g.add_widget(L("جاري التحميل...", 40)); box.add_widget(B("إغلاق", p.dismiss, GREY))
         def work():
+            self.wifi_bind(force=True)
             try:
                 c = http.client.HTTPConnection(ip, port, timeout=15)
-                c.request("GET", "/list?t=" + tok); items = json.loads(c.getresponse().read())
+                try:
+                    c.request("GET", "/list?t=" + tok); items = json.loads(c.getresponse().read())
+                finally:
+                    c.close()
                 items = sorted([i for i in items if i.get("kind") == kind], key=lambda i: -i.get("date", 0))
                 Clock.schedule_once(lambda dt: show(items), 0)
             except Exception as e:
@@ -3948,14 +4256,48 @@ class SenderApp(App):
         threading.Thread(target=work, daemon=True).start()
 
     # ---- uploading local media to the Receiver over Wi-Fi
-    def upload_file(self, path):
+    def upload_file(self, path, kind=None):
+        if not self.rinfo:
+            raise RuntimeError("غير متصل بجهاز العرض عبر الواي فاي بعد — انتظر ظهور «متصل ✔» ثم أعد الإرسال")
+        self.resolve_ip()
         self.wifi_bind(force=True)
+        # Speed: a full-size phone photo (often 5-15 MB) only needs a
+        # screen-size copy on the Receiver. Downscale large images to
+        # 1920px JPEG before uploading; the original stays untouched.
+        if kind == "image" and self.mh:
+            try:
+                if os.path.getsize(path) > 1536 * 1024:
+                    import hashlib
+                    key = hashlib.md5(("%s|%d|%d" % (path, os.path.getsize(path),
+                                        int(os.path.getmtime(path)))).encode()).hexdigest()
+                    d = os.path.join(self.mdir, ".display"); os.makedirs(d, exist_ok=True)
+                    out = os.path.join(d, key + ".jpg")
+                    if not os.path.isfile(out):
+                        r = str(self.mh.makeThumb(path, out, 1920))
+                        if not r or not os.path.isfile(r):
+                            out = path
+                    if out != path and os.path.isfile(out) and 0 < os.path.getsize(out) < os.path.getsize(path):
+                        path = out
+            except Exception:
+                pass
+        if kind in ("video", "audio") and self.mh:
+            try:
+                codecs = str(self.mh.probeCodec(path) or "")
+                risky = [c for c in ("video/hevc", "video/x-vnd.on2.vp9", "video/av01",
+                                     "audio/opus", "audio/flac") if c in codecs]
+                if risky:
+                    self.log_error("تنبيه ترميز: %s قد لا يعمل على هاتف المستقبل (%s) — الأضمن MP4 بـ H.264 أو MP3"
+                                   % (os.path.basename(path), ", ".join(risky)))
+                elif codecs:
+                    self.store.log("ترميز %s: %s" % (os.path.basename(path), codecs))
+            except Exception:
+                pass
         r = self.rinfo; name = os.path.basename(path)
         self._up_cancel = False; last = [0.0, -1]
         def progress(sent, total):
             if self._up_cancel: raise transfer.Cancelled("تم إلغاء الرفع")
             pct = 100 * sent // max(total, 1); now = time.time()
-            if pct != last[1] and (now - last[0] > 0.4 or pct >= 100):       # at most ~2 UI updates per second
+            if pct != last[1] and (now - last[0] > 1.0 or pct >= 100):       # at most ~2 UI updates per second
                 last[0], last[1] = now, pct
                 msg = "رفع %s: %d%%" % (name[:24], pct)
                 def show(dt, msg=msg):
@@ -4002,7 +4344,7 @@ class SenderApp(App):
                             if key not in self._font_up: self._font_up[key] = self.upload_file(fp)
                             sc["fonts"][n] = self._font_up[key]
                     for m, k in local(sc):
-                        if m["path"] not in cache: cache[m["path"]] = self.upload_file(m["path"])
+                        if m["path"] not in cache: cache[m["path"]] = self.upload_file(m["path"], m.get("kind"))
                         if k == "zone":
                             m["src"] = "upload"; m["name"] = cache[m["path"]]; m["path"] = ""
                         elif k == "layer":
@@ -4025,7 +4367,7 @@ class SenderApp(App):
         if not item or item.get("kind") != "image": return
         if item.get("src") == "gallery":
             return self.set_receiver_bg({"kind": "image", "src": "gallery", "uri": item.get("uri", ""), "name": item.get("name", ""),
-                                         "fit": self.store.d["settings"].get("bg_fit", "cover")})
+                                         "fit": self.store.d["settings"].get("bg_fit", "auto")})
         if not self.rinfo: return self.toast("لرفع الصورة: اتصل أولاً، وتأكد أن الجهازين على نفس شبكة الواي فاي")
         self.toast("جاري التجهيز..."); dlg = self.upload_dialog()
         def run():
@@ -4035,7 +4377,7 @@ class SenderApp(App):
                 Clock.schedule_once(lambda dt: (dlg.dismiss(), self.toast(msg)), 0); return
             Clock.schedule_once(lambda dt: dlg.dismiss(), 0)
             Clock.schedule_once(lambda dt: self.set_receiver_bg({"kind": "image", "src": "upload", "name": name,
-                                                                          "fit": self.store.d["settings"].get("bg_fit", "cover")}), 0)
+                                                                          "fit": self.store.d["settings"].get("bg_fit", "auto")}), 0)
         threading.Thread(target=run, daemon=True).start()
 
     def run_scene(self, scene, after=None):

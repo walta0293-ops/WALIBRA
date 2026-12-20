@@ -7,7 +7,7 @@ from kivy.animation import Animation
 from kivy.app import App
 from kivy.clock import Clock
 from kivy.core.window import Window
-from kivy.graphics import Color, Rectangle, RoundedRectangle, Line, PushMatrix, PopMatrix, Rotate
+from kivy.graphics import Color, Rectangle, RoundedRectangle, Line, PushMatrix, PopMatrix, Rotate, Ellipse, Scale
 from kivy.metrics import dp
 from kivy.uix.floatlayout import FloatLayout
 from kivy.uix.button import Button
@@ -42,6 +42,8 @@ import pyrun, pyfiles
 import zones as Z
 from zones_view import ZonesView
 import livekit
+import stickman as SM
+import ideas as ID
 from animated_bg import AnimatedBg
 
 PORT = 8765
@@ -58,6 +60,45 @@ PERMS = ["android.permission.BLUETOOTH_CONNECT", "android.permission.BLUETOOTH_A
          "android.permission.BLUETOOTH_SCAN", "android.permission.ACCESS_FINE_LOCATION",
          "android.permission.READ_MEDIA_IMAGES", "android.permission.READ_MEDIA_VIDEO",
          "android.permission.READ_MEDIA_AUDIO", "android.permission.READ_EXTERNAL_STORAGE"]
+
+_ANSI_COLORS = {30: "000000", 31: "ff5555", 32: "50fa7b", 33: "f1fa8c",
+                34: "6272a4", 35: "ff79c6", 36: "8be9fd", 37: "f8f8f2",
+                90: "6272a4", 91: "ff6e6e", 92: "69ff94", 93: "ffffa5",
+                94: "d6acff", 95: "ff92df", 96: "a4ffff", 97: "ffffff"}
+
+def ansi_markup(text):
+    """Render terminal output like Python: black screen, ANSI colors,
+    clear-screen sequences honoured, Arabic shaped per segment."""
+    import re as _re
+    text = text or ""
+    # honour clear screen: keep only what came after the last clear
+    parts = _re.split(r"\x1b\[(?:2J|H|\?25[lh])", text)
+    text = parts[-1] if parts else text
+    out = []
+    open_tags = []
+    pos = 0
+    for m in _re.finditer(r"\x1b\[([0-9;]*)m", text):
+        seg = text[pos:m.start()]
+        if seg:
+            out.append(shape(seg).replace("[", "&bl;").replace("]", "&br;"))
+        codes = [int(c) if c else 0 for c in m.group(1).split(";")]
+        for code in codes:
+            if code == 0:
+                while open_tags:
+                    out.append("[/%s]" % open_tags.pop())
+            elif code == 1:
+                out.append("[b]"); open_tags.append("b")
+            elif code == 4:
+                out.append("[u]"); open_tags.append("u")
+            elif code in _ANSI_COLORS:
+                out.append("[color=%s]" % _ANSI_COLORS[code]); open_tags.append("color")
+        pos = m.end()
+    seg = text[pos:]
+    if seg:
+        out.append(shape(seg).replace("[", "&bl;").replace("]", "&br;"))
+    while open_tags:
+        out.append("[/%s]" % open_tags.pop())
+    return "".join(out)
 
 def lab(text, size, color, font=None, **kw):
     ff = dict(F)
@@ -106,6 +147,154 @@ def keep_awake(enabled=True):
         print("keep_awake:", e)
 
 
+class CharacterView(FloatLayout):
+    """Stickman or car the Sender drives across the Receiver screen."""
+    def __init__(self, **kw):
+        super().__init__(**kw)
+        self.man = SM.Stickman()
+        self.car = SM.Car()
+        self.kind = "stickman"
+        self.speech = lab("", "20sp", "#FFFFFF", size_hint=(.8, .1),
+                          pos_hint={"center_x": .5, "top": .98}, halign="center")
+        self.add_widget(self.speech)
+        Clock.schedule_interval(self._tick, 1 / 30.0)
+
+    @property
+    def actor(self):
+        return self.car if self.kind == "car" else self.man
+
+    def command(self, d):
+        import time as _t
+        kind = str(d.get("kind", "stickman"))
+        if kind in ("stickman", "car"):
+            self.kind = kind
+        self.actor.command(d, _t.time())
+        self._draw()
+
+    def _tick(self, dt):
+        import time as _t
+        if not self.actor.visible:
+            return
+        self.actor.step(dt, _t.time())
+        self._draw()
+
+    def _draw(self):
+        self.canvas.clear()
+        a = self.actor
+        self.speech.text = shape(a.speech) if a.visible and a.speech else ""
+        if not a.visible:
+            return
+        W, Hh = self.width, self.height
+        if self.kind == "car":
+            self._draw_car(a, W, Hh)
+        else:
+            self._draw_man(a, W, Hh)
+
+    def _draw_man(self, a, W, Hh):
+        unit = Hh * 0.14 * a.size
+        ox, oy = a.x * W, a.y * Hh
+        j = a.joints()
+        def P(name):
+            x, y = j[name]
+            return (ox + x * unit * a.facing, oy + y * unit)
+        with self.canvas:
+            Color(*H(a.color))
+            hx, hy = P("head")
+            Line(circle=(hx, hy, unit * 0.32), width=dp(4))
+            Line(points=[*P("neck"), *P("hip")], width=dp(4))
+            Line(points=[*P("neck"), *P("elbow_l"), *P("hand_l")], width=dp(4))
+            Line(points=[*P("neck"), *P("elbow_r"), *P("hand_r")], width=dp(4))
+            Line(points=[*P("hip"), *P("knee_l"), *P("foot_l")], width=dp(4))
+            Line(points=[*P("hip"), *P("knee_r"), *P("foot_r")], width=dp(4))
+            Color(1, 1, 1, 0.35)
+            Line(points=[0, oy, W, oy], width=dp(1.5))
+
+    def _draw_car(self, a, W, Hh):
+        unit = Hh * 0.16 * a.size
+        ox, oy = a.x * W, a.y * Hh + a.bounce * Hh
+        f = a.facing
+        bw, bh = unit * 2.6, unit * 0.62
+        with self.canvas:
+            Color(1, 1, 1, 0.35)
+            Line(points=[0, a.y * Hh, W, a.y * Hh], width=dp(1.5))
+            Color(*H(a.color))
+            RoundedRectangle(pos=(ox - bw / 2, oy + unit * 0.32), size=(bw, bh), radius=[unit * 0.18])
+            RoundedRectangle(pos=(ox - bw * 0.28 + (bw * 0.08 if f > 0 else -bw * 0.08), oy + bh + unit * 0.28),
+                             size=(bw * 0.52, bh * 0.85), radius=[unit * 0.16])
+            Color(0.75, 0.9, 1, 0.95)
+            RoundedRectangle(pos=(ox - bw * 0.2 + (bw * 0.08 if f > 0 else -bw * 0.08), oy + bh + unit * 0.38),
+                             size=(bw * 0.36, bh * 0.6), radius=[unit * 0.1])
+            Color(1, 0.9, 0.4, 1)
+            Ellipse(pos=(ox + f * bw * 0.46 - unit * 0.09, oy + unit * 0.55), size=(unit * 0.18, unit * 0.18))
+            for dx in (-bw * 0.32, bw * 0.32):
+                cx, cy, r = ox + dx, oy + unit * 0.3, unit * 0.3
+                Color(0.08, 0.08, 0.1, 1)
+                Ellipse(pos=(cx - r, cy - r), size=(r * 2, r * 2))
+                Color(1, 1, 1, 1)
+                import math as _m
+                for k in range(3):
+                    ang = a.wheel + k * 2.094
+                    Line(points=[cx, cy, cx + r * 0.85 * _m.cos(ang), cy + r * 0.85 * _m.sin(ang)], width=dp(2.5))
+
+class IdeaView(FloatLayout):
+    """A user-created animated idea from the Sender, over the scene."""
+    def __init__(self, **kw):
+        super().__init__(**kw)
+        self.actor = ID.IdeaActor()
+        self.symbol = Label(text="", font_size="90sp", size_hint=(.6, .35),
+                            halign="center", valign="middle", **F)
+        self.caption = lab("", "24sp", "#FFFFFF", size_hint=(.9, .12),
+                           pos_hint={"center_x": .5, "y": .04}, halign="center")
+        self.add_widget(self.symbol); self.add_widget(self.caption)
+        Clock.schedule_interval(self._tick, 1 / 30.0)
+
+    def command(self, d):
+        import time as _t
+        self.actor.command(d, _t.time())
+        self._draw()
+
+    def _tick(self, dt):
+        import time as _t
+        if not self.actor.visible:
+            return
+        self.actor.step(dt, _t.time())
+        self._draw()
+
+    def _draw(self):
+        a = self.actor
+        if not a.visible:
+            self.symbol.text = ""; self.caption.text = ""
+            return
+        dx, dy, scale, angle = a.transform()
+        self.symbol.text = a.idea["symbol"]
+        self.symbol.color = H(a.idea["color"])
+        self.symbol.font_size = "%dsp" % int(90 * a.idea["size"] * scale)
+        self.symbol.pos_hint = {"center_x": a.x + dx, "center_y": a.y + dy}
+        self.symbol.canvas.before.clear()
+        self.symbol.canvas.after.clear()
+        with self.symbol.canvas.before:
+            PushMatrix()
+            Rotate(angle=angle, origin=self.symbol.center)
+        with self.symbol.canvas.after:
+            PopMatrix()
+        self.caption.text = shape(a.speech or a.idea["text"])
+
+def resolve_fit(fit, path):
+    """Auto: measure the real screen and the picture; fill the screen
+    (cover) unless that would crop too much of the picture."""
+    if fit in ("cover", "contain", "fill"):
+        return fit
+    try:
+        from kivy.core.image import Image as CoreImage
+        iw, ih = CoreImage(path).size
+        sw, sh = Window.size
+        if iw > 0 and ih > 0 and sw > 0 and sh > 0:
+            crop = abs((iw / float(ih)) / (sw / float(sh)) - 1.0)
+            return "cover" if crop <= 0.45 else "contain"
+    except Exception:
+        pass
+    return "cover"
+
 class Stage(FloatLayout):
     def __init__(self, app, **kw):
         super().__init__(**kw)
@@ -128,10 +317,11 @@ class Stage(FloatLayout):
         if self.lbl: Animation.cancel_all(self.lbl); self.lbl.opacity = 1
 
     def stop(self):
-        if self.abg: self.abg.stop(); self.abg = None
-        if self.pv: self.pv.stop()
-        if self.lv: self.lv.stop()
-        if self.zv: self.zv.stop()
+        for view in (self.abg, self.pv, self.lv, self.zv):
+            try:
+                if view: view.stop()
+            except Exception: pass
+        self.abg = None
         self._clear_fx()
         for e in self._evs: e.cancel()
         self._evs = []
@@ -148,13 +338,23 @@ class Stage(FloatLayout):
                 p = self.app.media_path({"name": fb.get("name", "")})
                 if p:
                     self.c.rgba = (0, 0, 0, 1)
-                    fit = fb.get("fit") if fb.get("fit") in ("cover", "contain", "fill") else "cover"      # measured against the real screen
-                    try: img = Image(source=p, fit_mode=fit, size_hint=(1, 1))
-                    except TypeError: img = Image(source=p, allow_stretch=True, keep_ratio=False, size_hint=(1, 1))
+                    fit = resolve_fit(fb.get("fit") or "auto", p)      # measured against the real screen
+                    try: img = Image(source=p, fit_mode=fit, size_hint=(1, 1), nocache=True)
+                    except TypeError: img = Image(source=p, allow_stretch=True, keep_ratio=False, size_hint=(1, 1), nocache=True)
                     self.add_widget(img, index=len(self.children))          # bottom of the stack
         except Exception as e: print("fixed bg:", e)
 
     def render(self, c, animate=True):
+        # Snapshot the outgoing scene so the chosen transition can fade/slide
+        # the OLD image away over the NEW one (previously it vanished instantly).
+        mode = TPL.normalize_transition(self.app.settings.get("transition", "none")) if animate else "none"
+        snapshot = None
+        if mode != "none" and self.children:
+            try:
+                snapshot = self.export_as_image()
+                snapshot.size_hint = (1, 1); snapshot.pos_hint = {"center_x": .5, "center_y": .5}
+            except Exception:
+                snapshot = None
         self.stop(); self.clear_widgets(); self.lbl = None; self.lv = None; self.zv = None; self.pv = None; self.abg = None
         Animation.cancel_all(self); self.opacity = 1; self.pos = (0, 0)
         if not c:
@@ -171,11 +371,38 @@ class Stage(FloatLayout):
             self.add_widget(Label(text="Render error:\n" + tb[-700:], color=(0.8, 0, 0, 1), font_size="13sp",
                                   halign="left", valign="top", size_hint=(1, 1)))
             return
-        if animate: self.transition_in(self.app.settings.get("transition", "none"))
+        if animate: self.transition_between(snapshot, mode)
+
+    def transition_between(self, snapshot, mode):
+        mode = TPL.normalize_transition(mode)
+        if snapshot is None or mode == "none":
+            return self.transition_in(mode)
+        try:
+            duration = max(0.15, min(2.0, int(self.app.settings.get("transition_ms", 700) or 700) / 1000.0))
+        except (TypeError, ValueError):
+            duration = 0.7
+        self.add_widget(snapshot)
+        props = {"opacity": 0}
+        if mode == "slide_left":
+            props = {"x": -self.width, "opacity": 0.25}
+        elif mode == "slide_right":
+            props = {"x": self.width, "opacity": 0.25}
+        elif mode == "slide_up":
+            props = {"y": self.height, "opacity": 0.25}
+        elif mode == "slide_down":
+            props = {"y": -self.height, "opacity": 0.25}
+        elif mode == "zoom":
+            props = {"opacity": 0, "size_hint": (1.35, 1.35)}
+        anim = Animation(duration=duration, t="out_quad", **props)
+        anim.bind(on_complete=lambda *_: self.remove_widget(snapshot) if snapshot.parent is self else None)
+        anim.start(snapshot)
 
     def transition_in(self, mode):
         mode = TPL.normalize_transition(mode)
-        duration = 0.5
+        try:
+            duration = max(0.15, min(2.0, int(self.app.settings.get("transition_ms", 700) or 700) / 1000.0))
+        except (TypeError, ValueError):
+            duration = 0.7
         if mode == "fade":
             self.opacity = 0
             Animation(opacity=1, duration=duration).start(self)
@@ -215,10 +442,10 @@ class Stage(FloatLayout):
         # content:// URI. Images are cached locally because Kivy Image needs a file path.
         video = bool(v) and v.get("kind") == "video" and (v.get("src") == "gallery" or bool(vpath))
         if vpath and v.get("kind") == "image":
-            fit = v.get("fit") if v.get("fit") in ("contain", "cover", "fill", "scale-down") else "contain"
+            fit = resolve_fit(v.get("fit") or "auto", vpath)
             try: z = max(0.2, min(8.0, float(v.get("zoom", 1.0) or 1.0)))
             except (TypeError, ValueError): z = 1.0
-            self.add_widget(Image(source=vpath, fit_mode=fit, size_hint=(z, z), pos_hint={"center_x": .5, "center_y": .5}))
+            self.add_widget(Image(source=vpath, fit_mode=fit, size_hint=(z, z), pos_hint={"center_x": .5, "center_y": .5}, nocache=True))
         self.has_video = bool(video)
         if video:
             if any(k in v for k in ("x", "y", "w", "h")):      # video with its own position/size (numbers set on the Sender)
@@ -588,6 +815,20 @@ class ReceiverApp(App):
         self.settings.pop("fixed_bg", None); self.save_settings(); self.refresh()
         self._set_connection_status("تمت إزالة الخلفية", "#8FE3C1")
 
+    def bring_to_front_once(self):
+        """Open WALIBRA automatically when the Sender connection is verified."""
+        if getattr(self, "_brought_front", False):
+            return
+        self._brought_front = True
+        if not self.settings.get("auto_open_on_connect", True):
+            return
+        keep_awake()
+        try:
+            from jnius import autoclass
+            autoclass("org.bleremote.KioskHelper").bringToFront(self.act)
+        except Exception as e:
+            print("bring_to_front:", e)
+
     def update_receiver_status(self, dt=0):
         try:
             state = str(self.ble.getState()) if self.ble else "idle"
@@ -608,6 +849,8 @@ class ReceiverApp(App):
         else:
             msg, color = messages.get(state, ("حالة الاتصال: " + state, "#DCE8F5"))
         self._set_connection_status(msg, color)
+        if state != "connected":
+            self._brought_front = False
         return True
 
     def _rid(self):
@@ -647,7 +890,9 @@ class ReceiverApp(App):
 
     # ---------- lifecycle ----------
     def on_start(self):
-        try: Window.bind(on_keyboard=self._on_key)
+        try:
+            Window.bind(on_keyboard=self._on_key)
+            Window.bind(on_resize=self._on_resize)
         except Exception as e: print("key:", e)
         keep_awake()
         if self.settings.get("brightness") is not None: set_brightness(self.settings["brightness"])
@@ -658,11 +903,8 @@ class ReceiverApp(App):
             try: autoclass("org.bleremote.TextRender").cutout(self.act)
             except Exception: pass
         except Exception as e: print("jnius:", e)
-        try:
-            self.http_srv = mediaserver.start(PORT, self.token, self.rdir,
-                              lambda: str(self.mh.listMedia(self.act)),
-                              lambda uri: (lambda b: bytes((x & 0xFF) for x in b) if b else None)(self.mh.thumb(self.act, uri, 256)), py_dir=self.pydir)
-        except Exception as e: print("http server:", e)
+        self.http_srv = None
+        self.start_http()
         try:
             from android.permissions import request_permissions
             request_permissions(PERMS, lambda p, g: Clock.schedule_once(self.start_ble, 0))
@@ -696,6 +938,8 @@ class ReceiverApp(App):
         try:
             from jnius import autoclass
             self.ble = autoclass("org.bleremote.BleServer")(self.act)
+            try: self.ble.setIdentity(SF.identity_data(self.rid))
+            except Exception: pass
             Clock.schedule_interval(self.poll, 0.05)
             Clock.schedule_interval(self.ble_check, 5.0)          # watchdog: restart advertising if it stopped
             self.ble_check(0)
@@ -705,12 +949,27 @@ class ReceiverApp(App):
             print("BLE start failed:", e)
             import crashguard, traceback; crashguard.record("BLE start failed:\n" + traceback.format_exc())
 
+    def start_http(self):
+        """Start the Wi-Fi media server; retried by the watchdog if the port
+        was busy at launch (previously it failed once, silently, forever)."""
+        if getattr(self, "http_srv", None) is not None:
+            return
+        try:
+            self.http_srv = mediaserver.start(PORT, self.token, self.rdir,
+                              lambda: str(self.mh.listMedia(self.act)) if self.mh else "[]",
+                              lambda uri: (lambda b: bytes((x & 0xFF) for x in b) if b else None)(self.mh.thumb(self.act, uri, 256)) if self.mh else None,
+                              py_dir=self.pydir if self.settings.get("allow_py") else None)
+        except Exception as e:
+            self.http_srv = None
+            print("http server:", e)
+
     def ble_check(self, dt):
         """(Re)start the GATT server + advertising whenever it is not running (BT turned on later, etc.)."""
         try:
             self.ble.ensureRunning()
         except Exception as e:
             print("ble_check:", e)
+        self.start_http()
 
     # ---------- media helpers ----------
     def layer_media_path(self, d):
@@ -732,6 +991,7 @@ class ReceiverApp(App):
             else:
                 path = self.media_path(media)
                 if path: self.mh.playVideo(self.act, path, loop, text, c, sp)
+            self.check_media_error("video")
         except Exception as e: print("video:", e)
     def install_fonts(self, fonts):
         """Fonts uploaded by the Sender (e.g. downloaded from Google Fonts): keep them and make them selectable by name."""
@@ -792,10 +1052,30 @@ class ReceiverApp(App):
             else:
                 path = self.media_path(media)
                 if path: self.mh.playAudio(path, loop)
+            self.check_media_error("audio")
         except Exception as e: print("audio:", e)
+    def check_media_error(self, kind):
+        def check(dt):
+            try:
+                err = str(getattr(self.mh, "lastMediaError", "") or "")
+            except Exception:
+                err = ""
+            if not err:
+                return
+            name = "الفيديو" if kind == "video" else "الصوت"
+            msg = "تعذر تشغيل %s على هذا الهاتف (%s). جرّب صيغة %s" % (
+                name, err[:80], "MP4" if kind == "video" else "MP3 أو M4A")
+            note = lab(msg, "17sp", "#FF8A8A", size_hint=(.94, .16),
+                       pos_hint={"center_x": .5, "top": .97}, halign="center", valign="middle")
+            self.stage.add_widget(note)
+            Clock.schedule_once(lambda *_: self.stage.remove_widget(note) if note.parent is self.stage else None, 7)
+        Clock.schedule_once(check, 1.8)
+
     def stop_media(self):
         if self.mh:
-            try: self.mh.stopAudio(); self.mh.stopVideo(self.act)
+            try: self.mh.stopAudio()
+            except Exception: pass
+            try: self.mh.stopVideo(self.act)
             except Exception: pass
         if self.zvh is not None:
             try: self.zvh.clear(self.act)
@@ -869,7 +1149,11 @@ class ReceiverApp(App):
                         return "صورة الطبقة لم تصل إلى جهاز العرض بعد. أعد الإرسال بعد التأكد من الواي فاي"
         return None
 
-    def prepare(self, content, done):
+    def prepare(self, content, done, guard=False, on_superseded=None):
+        gen = None
+        if guard:
+            self._scene_gen = getattr(self, "_scene_gen", 0) + 1
+            gen = self._scene_gen
         """Use Receiver gallery URIs directly for audio/video; cache images for Kivy."""
         d = content["d"]
         scenes = [d] if content["kind"] == "scene" else (d.get("scenes", []) if content["kind"] == "playlist" else [])
@@ -895,21 +1179,30 @@ class ReceiverApp(App):
         if (not need and not big) or not self.mh: return done(content)
         def run():
             cache = {}
-            try:
-                for m, key in need:
+            for m, key in need:
+                try:
                     u = m.get("uri", "")
                     if u not in cache: cache[u] = str(self.mh.copyUri(self.act, u, self.rdir))
                     if cache[u]:
                         m["src"] = "upload"; m[key] = cache[u]
-                for m, key, p in big:
-                    out = os.path.join(self.rdir, "preview_" + os.path.splitext(os.path.basename(p))[0][:60] + ".jpg")
+                except Exception as e:
+                    print("prepare copy:", e)
+            for m, key, p in big:
+                try:
+                    out = os.path.join(self.rdir, "preview_%s_%d_%d.jpg" % (os.path.splitext(os.path.basename(p))[0][:40], os.path.getsize(p), int(os.path.getmtime(p))))
                     if not os.path.isfile(out):
                         try: self.mh.makeThumb(p, out, 1920)
                         except Exception: pass
                     if os.path.isfile(out) and os.path.getsize(out) > 0:
                         m[key] = os.path.basename(out)
-            except Exception as e: print("prepare:", e)
-            Clock.schedule_once(lambda dt: done(content), 0)
+                except Exception as e:
+                    print("prepare preview:", e)
+            def deliver(dt):
+                if gen is None or gen == getattr(self, "_scene_gen", 0):
+                    done(content)
+                elif on_superseded:
+                    on_superseded()
+            Clock.schedule_once(deliver, 0)
         threading.Thread(target=run, daemon=True).start()
 
     # ---------- state ----------
@@ -921,6 +1214,16 @@ class ReceiverApp(App):
             sc = b["d"].get("scenes", [])
             return {"kind": "scene", "d": sc[self.idx % len(sc)]} if sc else None
         return b
+
+    def _on_resize(self, _win, _size):
+        Clock.unschedule(self._resize_refresh)
+        Clock.schedule_once(self._resize_refresh, 0.3)
+
+    def _resize_refresh(self, _dt):
+        try:
+            self.refresh()
+        except Exception:
+            pass
 
     def refresh(self):
         content = self.current()
@@ -1064,7 +1367,7 @@ class ReceiverApp(App):
         mono = _fp("DejaVuSansMono.ttf")
         ov = FloatLayout()
         with ov.canvas.before:
-            Color(0.04, 0.05, 0.07, 0.97); r = Rectangle(pos=ov.pos, size=ov.size)
+            Color(0, 0, 0, 1); r = Rectangle(pos=ov.pos, size=ov.size)
         ov.bind(pos=lambda i, v: setattr(r, "pos", v), size=lambda i, v: setattr(r, "size", v))
         head = "%s  %s  (%.1fs)" % ("✔" if res["ok"] else "✘", name, res["secs"])
         ov.add_widget(lab(head, "18sp", "#7CFFB2" if res["ok"] else "#FF8A80", size_hint=(.9, .08),
@@ -1072,16 +1375,52 @@ class ReceiverApp(App):
         from kivy.uix.scrollview import ScrollView
         sv = ScrollView(size_hint=(.94, .78), pos_hint={"center_x": .5, "y": .1}, bar_width=dp(4))
         text = res["out"] or "(لا يوجد ناتج)"
-        body = Label(text="\n".join(shape(l) for l in text.split("\n")), font_size="16sp", color=H("#E6EDF3"),
+        body = Label(text=ansi_markup(text), markup=True, font_size="16sp", color=H("#FFFFFF"),
                      font_name=mono if os.path.exists(mono) else FONT, size_hint_y=None, halign="left", valign="top")
         body.bind(width=lambda w, v: setattr(w, "text_size", (v, None)))
-        body.bind(texture_size=lambda w, v: setattr(w, "height", v[1] + dp(12)))
+        def _grow(w, v, sv=sv):
+            w.height = v[1] + dp(12)
+            Clock.schedule_once(lambda dt: setattr(sv, "scroll_y", 0), 0)
+        body.bind(texture_size=_grow)
         sv.add_widget(body); ov.add_widget(sv)
         close = Button(text=shape("إغلاق"), size_hint=(.3, .07), pos_hint={"center_x": .5, "y": .015},
                        background_normal="", background_color=(.25, .3, .38, 1), **F)
         close.bind(on_release=lambda *_: self.hide_py_output()); ov.add_widget(close)
         Window.add_widget(ov); self.py_overlay = ov
         if secs > 0: self._py_ev = Clock.schedule_once(lambda dt: self.hide_py_output(), secs)
+
+    def show_py_live(self, name):
+        self.show_py_output(name, {"ok": True, "out": "جارٍ التشغيل…", "secs": 0.0}, 0)
+        ov = getattr(self, "py_overlay", None)
+        self._py_body = None
+        if ov is not None:
+            for w in ov.walk():
+                if isinstance(w, Label) and "جارٍ" in (w.text or "") or isinstance(w, Label) and w.font_size == 16:
+                    self._py_body = w
+        # walk order is not guaranteed; find the scroll body explicitly
+        if ov is not None:
+            for w in ov.walk():
+                if w.__class__.__name__ == "ScrollView" and w.children:
+                    self._py_body = w.children[0]
+
+    def update_py_live(self, text):
+        body = getattr(self, "_py_body", None)
+        if body is None:
+            return
+        now = time.time() if "time" in globals() else 0
+        import time as _t
+        now = _t.time()
+        if now - getattr(self, "_py_live_t", 0) < 0.25:
+            self._py_live_pending = text
+            if not getattr(self, "_py_live_ev", None):
+                def flush(dt):
+                    self._py_live_ev = None
+                    self._py_live_t = 0
+                    self.update_py_live(getattr(self, "_py_live_pending", ""))
+                self._py_live_ev = Clock.schedule_once(flush, 0.26)
+            return
+        self._py_live_t = now
+        body.text = ansi_markup("\n".join((text or "").split("\n")[-120:]))
 
     def hide_py_output(self):
         ev = getattr(self, "_py_ev", None)
@@ -1118,7 +1457,12 @@ class ReceiverApp(App):
                     except (OSError, UnicodeDecodeError) as e:
                         res = {"ok": False, "out": "تعذر قراءة الملف: %s" % e, "secs": 0.0, "timeout": False}
             else: res = None
-            if res is None: res = pyrun.run(src, run_name, d.get("timeout", pyrun.DEFAULT_TIMEOUT), run_wd, paths, limit)
+            if res is None:
+                if d.get("display", True):
+                    Clock.schedule_once(lambda dt: self.show_py_live(run_name), 0)
+                res = pyrun.run(src, run_name, d.get("timeout", pyrun.DEFAULT_TIMEOUT), run_wd, paths, limit,
+                                on_output=lambda text: Clock.schedule_once(
+                                    lambda dt, t=text: self.update_py_live(t), 0))
             name_ = run_name
             def fin(dt):
                 self._py_busy.discard(mid)
@@ -1169,18 +1513,25 @@ class ReceiverApp(App):
     def handle_pair(self, kind, mid, d):
         if kind == "pair_begin":
             ok, body, sas = self.sec.begin(d)
-            if ok: self.show_pair(sas)
+            if ok:
+                self._brought_front = False
+                self.bring_to_front_once()
+                self.show_pair(sas)
             return self.ack(mid, ok, body)
         st, body = self.sec.confirm(d)
         if st == "ok":
-            self.hide_pair(); self.rotate_token()
-            return self.ack(mid, True, {"result": "تم الاقتران", "ip": self._ip(), "port": PORT, "token": self.token, "rid": self.rid}, secure=True)
+            self.hide_pair(); self.rotate_token(); self.bring_to_front_once()
+            return self.ack(mid, True, {"result": "تم الاقتران", "ip": self._ip(), "ips": self._ips(), "port": PORT, "token": self.token, "rid": self.rid}, secure=True)
         if st != "pending": self.hide_pair()
         self.ack(mid, False, body)
 
     def _ip(self):
         try: return str(self.mh.localIp())
         except Exception: return ""
+
+    def _ips(self):
+        try: return str(self.mh.localIps())
+        except Exception: return self._ip()
 
     def battery(self):
         try:
@@ -1222,7 +1573,9 @@ class ReceiverApp(App):
             if ok and t != "hello": self.seen.add(mid)
             self.ack(mid, ok, extra, secure=secure)
         if t == "hello":
-            return finish(True, {"ip": self._ip(), "port": PORT, "token": self.token, "rid": self.rid, "paired": self.sec.paired,
+            if secure:
+                self.bring_to_front_once()
+            return finish(True, {"ip": self._ip(), "ips": self._ips(), "port": PORT, "token": self.token, "rid": self.rid, "paired": self.sec.paired,
                                  "screen": [int(Window.width), int(Window.height)]})
         if t == "status":
             import shutil
@@ -1232,6 +1585,24 @@ class ReceiverApp(App):
         if t == "unpair":
             if not secure: return finish(False, {"result": "يتطلب اتصالاً مشفراً"})
             finish(True, {"result": "تم إلغاء الاقتران"}); self.sec.unpair(); self.rotate_token(); return
+        if t == "idea":
+            if getattr(self, "idea_view", None) is None:
+                self.idea_view = IdeaView(size_hint=(1, 1))
+                Window.add_widget(self.idea_view)
+            self.idea_view.command(d)
+            return finish(True, {"result": "تم"})
+        if t == "character":
+            if getattr(self, "character_view", None) is None:
+                self.character_view = CharacterView(size_hint=(1, 1))
+                Window.add_widget(self.character_view)
+            self.character_view.command(d)
+            return finish(True, {"result": "تم"})
+        if t == "py_input":
+            ok = pyrun.provide_input(str(d.get("text", "")))
+            return finish(ok, {"result": "تم إرسال الإدخال" if ok else "البرنامج لا ينتظر إدخالاً الآن"})
+        if t == "py_stop":
+            stopped = pyrun.stop_current()
+            return finish(True, {"result": "تم إيقاف برنامج بايثون" if stopped else "لا يوجد برنامج بايثون يعمل"})
         if t == "run_py":
             return self.run_python(mid, d, finish)
         if t == "command":
@@ -1242,13 +1613,15 @@ class ReceiverApp(App):
             problem = self.media_problem({"kind": kind, "d": d})
             if problem: return finish(False, {"result": problem})
             keep_awake()                           # safe-live: immersive, screen stays on
-            return self.prepare({"kind": kind, "d": d}, lambda c: (self.set_base(c), finish()))
+            return self.prepare({"kind": kind, "d": d}, lambda c: (self.set_base(c), finish()), guard=True,
+                                on_superseded=lambda: finish(True, {"result": "وصل مشهد أحدث، تم تجاوز هذا المشهد"}))
         if t == "zone_set":
             z = Z.valid_zone_command(d)
             if not z: return finish(False, {"result": "أمر المنطقة غير صالح"})
             def zone_ready(c):
                 ok, extra = self.set_zone(c["d"]["zones"][0]); finish(ok, extra)
-            return self.prepare({"kind": "scene", "d": {"zones": [z]}}, zone_ready)
+            return self.prepare({"kind": "scene", "d": {"zones": [z]}}, zone_ready, guard=True,
+                                on_superseded=lambda: finish(True, {"result": "وصل مشهد أحدث، تم تجاوز تحديث المنطقة"}))
         if t == "zone_ctl":
             c = Z.valid_zone_control(d)
             if not c: return finish(False, {"result": "أمر التحكم غير صالح"})
@@ -1291,7 +1664,7 @@ class ReceiverApp(App):
             kind = str(d.get("kind", "none"))
             if kind == "fit":
                 fb = self.settings.get("fixed_bg")
-                if fb and fb.get("kind") == "image" and d.get("fit") in ("cover", "contain", "fill"):
+                if fb and fb.get("kind") == "image" and d.get("fit") in ("auto", "cover", "contain", "fill"):
                     fb["fit"] = d["fit"]; self.save_settings(); self.refresh()
                 return finish(True, {"result": "تم تحديث ملاءمة الخلفية"})
             if kind == "color":
@@ -1304,10 +1677,13 @@ class ReceiverApp(App):
                 def done(c):
                     nm = c["d"]["visual"].get("name", "")
                     if self.media_path({"name": nm}):
-                        self.settings["fixed_bg"] = {"kind": "image", "name": nm, "fit": d.get("fit") if d.get("fit") in ("cover", "contain", "fill") else "cover"}
+                        self.settings["fixed_bg"] = {"kind": "image", "name": nm, "fit": d.get("fit") if d.get("fit") in ("auto", "cover", "contain", "fill") else "auto"}
                         self.save_settings(); self.refresh()
-                self.prepare({"kind": "scene", "d": {"visual": m}}, done)
-                return finish(True, {"result": "تم تعيين صورة الخلفية"})
+                        finish(True, {"result": "تم تعيين صورة الخلفية"})
+                    else:
+                        finish(False, {"result": "صورة الخلفية لم تصل إلى جهاز العرض"})
+                return self.prepare({"kind": "scene", "d": {"visual": m}}, done, guard=True,
+                                    on_superseded=lambda: finish(True, {"result": "وصل مشهد أحدث، تم تجاوز الخلفية"}))
             else:
                 self.settings.pop("fixed_bg", None)
             self.save_settings(); self.refresh()
@@ -1320,8 +1696,9 @@ class ReceiverApp(App):
             self.install_fonts(d.get("fonts"))
             def apply(c):
                 b["d"]["layers"] = c["d"]["layers"]; self.save(); self.update_layers(b["d"]["layers"])
-            self.prepare({"kind": "scene", "d": {"layers": layers}}, apply)
-            return finish(True, {"result": "تم تحديث النصوص والصور"})
+                finish(True, {"result": "تم تحديث النصوص والصور"})
+            return self.prepare({"kind": "scene", "d": {"layers": layers}}, apply, guard=True,
+                                on_superseded=lambda: finish(True, {"result": "وصل مشهد أحدث، تم تجاوز الطبقات"}))
         if t == "paper_ctl":
             pv = getattr(self.stage, "pv", None)
             ok = bool(pv and pv.control(str(d.get("cmd", "")), d.get("val")))
@@ -1341,7 +1718,12 @@ class ReceiverApp(App):
             raw_mode = str(d.get("mode", "none"))
             mode = TPL.normalize_transition(raw_mode)
             if raw_mode != mode: return finish(False, {"result": "انتقال غير معروف"})
-            self.settings["transition"] = mode; self.save_settings()
+            self.settings["transition"] = mode
+            try:
+                self.settings["transition_ms"] = max(150, min(2000, int(d.get("ms", 700) or 700)))
+            except (TypeError, ValueError):
+                self.settings["transition_ms"] = 700
+            self.save_settings()
             return finish(True, {"result": "الانتقال: " + mode})
         if t == "clear": self.base = None; self.hidden = False; self.emerg = None; self.save(); self.refresh()
         elif t == "hide": self.hidden = True; self.refresh()

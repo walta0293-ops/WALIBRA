@@ -2,11 +2,18 @@
 Before pairing, only the pairing handshake and a minimal hello probe are accepted.
 After pairing, all control commands must arrive inside an authenticated encrypted frame.
 """
-import json, os, time, uuid
+import hashlib, json, os, time, uuid
 import secure as X
 from protocol import encode
 
 PAIR_TYPES = ("pair_begin", "pair_confirm")
+
+def identity_data(rid):
+    """Short public fingerprint of the Receiver identity, advertised in BLE
+    service data so a paired Sender connects only to ITS receiver."""
+    if not rid:
+        return ""
+    return hashlib.sha256(("walibra:" + str(rid)).encode("utf-8")).hexdigest()[:16]
 
 def _write_json(path, obj):
     tmp = path + ".tmp"
@@ -138,7 +145,9 @@ class SenderSecurity:
         if sess is self.cand and self.sess is None:        # first authentic frame after pairing -> adopt the session
             self.sess, self.cand, self.pairing = sess, None, None
         self._save()
-        return inner if isinstance(inner.get("id"), str) else None
+        if not isinstance(inner.get("id"), str): return None
+        inner = dict(inner); inner["_secure"] = True
+        return inner
 
     # ---- pairing (sender side)
     def start_pairing(self):

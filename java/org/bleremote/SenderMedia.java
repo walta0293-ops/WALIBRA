@@ -9,6 +9,8 @@ import android.graphics.BitmapFactory;
 import android.net.ConnectivityManager;
 import android.net.Network;
 import android.net.NetworkCapabilities;
+import android.media.MediaExtractor;
+import android.media.MediaFormat;
 import android.media.MediaPlayer;
 import android.net.Uri;
 import android.os.Build;
@@ -37,24 +39,78 @@ import java.util.Collections;
 /** Shared helper (Sender + Receiver): files, gallery, audio, video, network. */
 public class SenderMedia {
     static MediaPlayer audio;
+
+    /** Codecs inside a media file, e.g. "video/avc,audio/mp4a-latm". */
+    public static String probeCodec(String path) {
+        MediaExtractor ex = new MediaExtractor();
+        try {
+            ex.setDataSource(path);
+            StringBuilder sb = new StringBuilder();
+            for (int i = 0; i < ex.getTrackCount(); i++) {
+                MediaFormat f = ex.getTrackFormat(i);
+                if (sb.length() > 0) sb.append(",");
+                sb.append(f.getString(MediaFormat.KEY_MIME));
+            }
+            return sb.toString();
+        } catch (Exception e) {
+            return "";
+        } finally {
+            try { ex.release(); } catch (Exception ignored) {}
+        }
+    }
+    public static String lastMediaError = "";
     static View videoHolder;
 
     public static String localIp() {
+        // Score interfaces instead of returning the first wlan/ap address:
+        // with Wi-Fi Direct the reachable address is on the p2p interface
+        // (usually 192.168.49.x), while wlan may hold an address on another
+        // network the Sender cannot reach -- media uploads then all fail
+        // even though BLE text works. Mobile-data interfaces are excluded.
         try {
             String best = "";
+            int bestScore = -1;
+            java.util.ArrayList<String> all = new java.util.ArrayList<String>();
             for (NetworkInterface ni : Collections.list(NetworkInterface.getNetworkInterfaces())) {
                 if (!ni.isUp() || ni.isLoopback()) continue;
+                String n = ni.getName() == null ? "" : ni.getName().toLowerCase();
+                if (n.startsWith("rmnet") || n.startsWith("ccmni") || n.startsWith("pdp")
+                        || n.startsWith("clat") || n.startsWith("tun") || n.startsWith("ppp")) continue;
+                int score;
+                if (n.contains("p2p")) score = 100;            // Wi-Fi Direct
+                else if (n.startsWith("ap") || n.startsWith("swlan") || n.contains("softap")) score = 80; // hotspot host
+                else if (n.startsWith("wlan")) score = 60;     // joined Wi-Fi / hotspot client
+                else if (n.startsWith("eth")) score = 40;
+                else score = 10;
                 for (InetAddress a : Collections.list(ni.getInetAddresses())) {
                     if (a instanceof Inet4Address && !a.isLoopbackAddress()) {
-                        String n = ni.getName();
                         String ip = a.getHostAddress();
-                        if (n.startsWith("wlan") || n.startsWith("ap") || n.startsWith("swlan")) return ip;
-                        if (best.isEmpty()) best = ip;
+                        int s = score + (ip != null && ip.startsWith("192.168.49.") ? 5 : 0);
+                        all.add(s + "=" + ip);
+                        if (s > bestScore) { bestScore = s; best = ip; }
                     }
                 }
             }
+            lastIps = all;
             return best;
         } catch (Exception e) { return ""; }
+    }
+
+    static java.util.ArrayList<String> lastIps = new java.util.ArrayList<String>();
+
+    /** All candidate local addresses, best first, comma separated. */
+    public static String localIps() {
+        localIp();
+        java.util.Collections.sort(lastIps, java.util.Collections.reverseOrder());
+        StringBuilder sb = new StringBuilder();
+        for (String e : lastIps) {
+            String ip = e.substring(e.indexOf('=') + 1);
+            if (sb.indexOf(ip) < 0) {
+                if (sb.length() > 0) sb.append(',');
+                sb.append(ip);
+            }
+        }
+        return sb.toString();
     }
 
     public static String listMedia(Context c) {
@@ -221,7 +277,7 @@ public class SenderMedia {
                 videoHolder = f;
                 v.setVideoPath(path);
                 v.setOnPreparedListener(new MediaPlayer.OnPreparedListener() {
-                    public void onPrepared(MediaPlayer mp) { mp.setLooping(loop); v.start(); }
+                    public void onPrepared(MediaPlayer mp) { lastMediaError = ""; mp.setLooping(loop); v.start(); }
                 });
             }
         });

@@ -26,6 +26,17 @@ public class BleServer {
     BluetoothGattCharacteristic nc;
     volatile String state = "idle"; volatile int mtu = 23;
     volatile boolean serviceReady = false, advertising = false, notifying = false, notificationsEnabled = false;
+    volatile String identityHex = "";
+
+    public void setIdentity(String hex) { identityHex = hex == null ? "" : hex; }
+
+    static byte[] hexBytes(String hex) {
+        if (hex == null || hex.length() % 2 != 0) return new byte[0];
+        byte[] out = new byte[hex.length() / 2];
+        for (int i = 0; i < out.length; i++)
+            out[i] = (byte) Integer.parseInt(hex.substring(i * 2, i * 2 + 2), 16);
+        return out;
+    }
     long notifyT = 0; int waits = 0; byte[] inFlight = null;
     final Handler main = new Handler(Looper.getMainLooper());
     final ConcurrentLinkedDeque<byte[]> in = new ConcurrentLinkedDeque<>();
@@ -98,7 +109,11 @@ public class BleServer {
             if (adv == null) { state = "no_advertiser"; return; }
             AdvertiseSettings st = new AdvertiseSettings.Builder()
                 .setAdvertiseMode(AdvertiseSettings.ADVERTISE_MODE_LOW_LATENCY).setConnectable(true).setTimeout(0).build();
-            AdvertiseData d = new AdvertiseData.Builder().setIncludeDeviceName(false).addServiceUuid(new ParcelUuid(SVC)).build();
+            AdvertiseData.Builder db = new AdvertiseData.Builder().setIncludeDeviceName(false)
+                .addServiceUuid(new ParcelUuid(SVC));
+            byte[] id = hexBytes(identityHex);
+            if (id.length > 0) db.addServiceData(new ParcelUuid(SVC), id);
+            AdvertiseData d = db.build();
             adv.startAdvertising(st, d, advCb);
         } catch (SecurityException e) {
             state = "perm_denied";
