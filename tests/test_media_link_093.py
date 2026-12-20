@@ -173,8 +173,8 @@ class SenderLinkWiring(unittest.TestCase):
 
     def test_version_bumped(self):
         spec = read("buildozer.spec")
-        self.assertIn("version = 1.0.0", spec)
-        self.assertIn("android.version_code = 1000", spec)
+        self.assertIn("version = 1.0.1", spec)
+        self.assertIn("android.version_code = 1001", spec)
 
 
 if __name__ == "__main__":

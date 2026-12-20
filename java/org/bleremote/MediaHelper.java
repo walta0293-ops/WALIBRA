@@ -305,6 +305,11 @@ public class MediaHelper {
             mp.setOnVideoSizeChangedListener(new MediaPlayer.OnVideoSizeChangedListener() {
                 public void onVideoSizeChanged(MediaPlayer m, int w, int h) { fitTexture(tv, w, h); }
             });
+            mp.setOnCompletionListener(new MediaPlayer.OnCompletionListener() {
+                public void onCompletion(MediaPlayer m) {
+                    if (!loop && videoPlayer == m) removeVideo();  // no black holder left covering the screen
+                }
+            });
             mp.setOnErrorListener(new MediaPlayer.OnErrorListener() {
                 public boolean onError(MediaPlayer m, int what, int extra) {
                     lastMediaError = "video " + what + "/" + extra;
@@ -356,7 +361,7 @@ public class MediaHelper {
                         if (videoPlayer != null) fitTexture(tv, videoPlayer.getVideoWidth(), videoPlayer.getVideoHeight());
                     }
                     public boolean onSurfaceTextureDestroyed(SurfaceTexture st) {
-                        if (videoPlayer != null) {
+                        if (videoTexture == tv && videoPlayer != null) {
                             try { videoPlayer.release(); } catch (Throwable ignored) {}
                             videoPlayer = null; videoPrepared = false;
                         }

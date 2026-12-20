@@ -4180,6 +4180,11 @@ class SenderApp(App):
                 waiter = self.waiters.pop(d.get("id"), None)
                 if waiter: self.pending.pop(d.get("id"), None); waiter(d); continue
                 what = self.pending.pop(d.get("id"), None)
+                if d.get("code") == "auth_fail":
+                    # Stale session: we hold a session the Receiver no
+                    # longer accepts. Say so instead of «جارٍ جلب العنوان» forever.
+                    self.link_state = "foreign"; self.rinfo = None
+                    self.msg = "الاقتران غير متطابق بين الهاتفين — ألغِ الاقتران من هاتف المستقبل ثم اقترن من جديد من «إدارة الأجهزة»"
                 act = self.sec.note_hello(d)
                 if act == "secure_hello":
                     self.link_state = "paired"

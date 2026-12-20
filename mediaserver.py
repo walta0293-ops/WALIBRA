@@ -96,6 +96,11 @@ def start(port, token, media_dir, list_fn, thumb_fn, py_dir=None):
         def do_GET(self):
             try:
                 path, q = self.parts()
+                if path == "/probe":
+                    # Unauthenticated identity probe: must NOT count as a
+                    # wrong-token attempt, or repeated probing locks out
+                    # the legitimate Sender for 60 s.
+                    return self.reply(200, {"walibra": True})
                 auth = token_ok(self, q)
                 if auth != 200: return self.reply(auth, {"error": "token"})
                 if path == "/pylist": return self.py_endpoint(path, q)

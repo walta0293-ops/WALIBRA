@@ -20,11 +20,13 @@ def probe_receiver(ip, port, timeout=2.0):
     to an address that might turn out to be a router or another phone
     (gateway fallbacks are guessed addresses)."""
     try:
-        status, d = _get(ip, port, "/space", timeout=timeout)
+        status, d = _get(ip, port, "/probe", timeout=timeout)
     except Exception:
         return False
-    return status == 200 or (status == 403 and isinstance(d, dict)
-                             and d.get("error") == "token")
+    if status == 200 and isinstance(d, dict) and d.get("walibra"):
+        return True
+    # Older Receiver without /probe answers 403 {"error":"token"}.
+    return status == 403 and isinstance(d, dict) and d.get("error") == "token"
 
 
 def choose_reachable_ip(candidates, port, token="", timeout=2.0):

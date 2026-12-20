@@ -94,7 +94,7 @@ class HotspotAndWifiDirectTogether(unittest.TestCase):
         def fake(ip, port, path, timeout=20):
             if ip == "192.168.49.1":
                 raise OSError("unreachable")
-            return 200, {}
+            return 200, {"walibra": True}
         transfer._get = fake
         try:
             chosen = transfer.choose_reachable_ip(

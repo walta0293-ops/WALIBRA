@@ -59,7 +59,7 @@ class ReceiverSecurity:
                 # A replayed/duplicate frame was already applied once: drop it
                 # silently instead of telling the Sender it failed.
                 if "replayed" in str(e): return "drop", None
-                return "plain", _nack(mid, "فشل التحقق من الرسالة المشفرة")
+                return "plain", dict(_nack(mid, "فشل التحقق من الرسالة المشفرة"), code="auth_fail")
             self._save()                                   # persist the replay counter
             if not isinstance(inner.get("id"), str) or not isinstance(inner.get("t"), str): return "drop", None
             if inner["t"] in ("sec",) + PAIR_TYPES: return "drop", None

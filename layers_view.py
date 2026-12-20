@@ -226,8 +226,8 @@ class LayersView(FloatLayout):
         except Exception: path = None
         if path and not os.path.isfile(path): path = None
         if path:
-            try: img = Image(source=path, fit_mode=d.get("fit", "contain"), size_hint=(1, 1))
-            except TypeError: img = Image(source=path, allow_stretch=True, keep_ratio=d.get("fit") != "fill", size_hint=(1, 1))
+            try: img = Image(source=path, fit_mode=d.get("fit", "contain"), size_hint=(1, 1), nocache=True)
+            except TypeError: img = Image(source=path, allow_stretch=True, keep_ratio=d.get("fit") != "fill", size_hint=(1, 1), nocache=True)
             rt.box.add_widget(img)
         else:                              # file not available here (e.g. a Receiver-gallery image previewed on the Sender)
             rt.box.set_bg("#263238", 0.85)

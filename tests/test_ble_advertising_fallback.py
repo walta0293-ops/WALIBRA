@@ -33,8 +33,8 @@ class BleAdvertisingFallback(unittest.TestCase):
         assert "أجرّب صيغة أخف" in s
 
     def test_version_consistent(self):
-        assert "version = 1.0.0" in src("buildozer.spec")
-        assert "android.version_code = 1000" in src("buildozer.spec")
+        assert "version = 1.0.1" in src("buildozer.spec")
+        assert "android.version_code = 1001" in src("buildozer.spec")
 
 if __name__ == "__main__":
     unittest.main()
