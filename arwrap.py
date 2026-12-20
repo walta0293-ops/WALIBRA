@@ -15,7 +15,15 @@ def _measure(s, font_name, font_size):
     except Exception:
         return len(s) * font_size * 0.55
 
+_wrap_cache = {}
+
 def wrap_shape(text, width, font_name, font_size):
+    # Cached: layer refresh runs on every resize and used to re-measure and
+    # re-shape every word on the UI thread each time.
+    key = (str(text), int(width), str(font_name), round(float(font_size), 1))
+    hit = _wrap_cache.get(key)
+    if hit is not None:
+        return hit
     out = []
     for para in str(text).split("\n"):
         cur = ""
@@ -26,4 +34,8 @@ def wrap_shape(text, width, font_name, font_size):
             else:
                 cur = t
         out.append(cur)
-    return "\n".join(shape(r) for r in out)
+    result = "\n".join(shape(r) for r in out)
+    if len(_wrap_cache) > 500:
+        _wrap_cache.clear()
+    _wrap_cache[key] = result
+    return result

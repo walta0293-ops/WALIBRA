@@ -78,15 +78,19 @@ public class SenderMedia {
                         || n.startsWith("clat") || n.startsWith("tun") || n.startsWith("ppp")) continue;
                 int score;
                 if (n.contains("p2p")) score = 100;            // Wi-Fi Direct
-                else if (n.startsWith("ap") || n.startsWith("swlan") || n.contains("softap")) score = 80; // hotspot host
+                else if (n.startsWith("ap") || n.startsWith("swlan") || n.contains("softap")) score = 80; // hotspot host (ap0/swlan0/ap_br_wlan0...)
                 else if (n.startsWith("wlan")) score = 60;     // joined Wi-Fi / hotspot client
-                else if (n.startsWith("eth")) score = 40;
+                else if (n.startsWith("eth") || n.startsWith("rndis") || n.startsWith("br")) score = 40; // ethernet / USB tether / bridge
                 else score = 10;
                 for (InetAddress a : Collections.list(ni.getInetAddresses())) {
-                    if (a instanceof Inet4Address && !a.isLoopbackAddress()) {
+                    if (a instanceof Inet4Address && !a.isLoopbackAddress() && !a.isLinkLocalAddress()) {
                         String ip = a.getHostAddress();
-                        int s = score + (ip != null && ip.startsWith("192.168.49.") ? 5 : 0);
-                        all.add(s + "=" + ip);
+                        if (ip == null || ip.startsWith("169.254.") || ip.equals("0.0.0.0")) continue;
+                        int s = score + (ip.startsWith("192.168.49.") ? 5 : 0);
+                        // Zero-padded: localIps() sorts these strings, and
+                        // unpadded "80=..." sorts above "100=...", which put
+                        // the hotspot address ahead of Wi-Fi Direct.
+                        all.add(String.format("%03d=%s", s, ip));
                         if (s > bestScore) { bestScore = s; best = ip; }
                     }
                 }
@@ -161,10 +165,22 @@ public class SenderMedia {
             ConnectivityManager cm = (ConnectivityManager) c.getSystemService(Context.CONNECTIVITY_SERVICE);
             if (cm == null || Build.VERSION.SDK_INT < 23) return false;
             Network[] all = cm.getAllNetworks();
+            Network fallback = null;
             for (int i = 0; i < all.length; i++) {
                 NetworkCapabilities nc = cm.getNetworkCapabilities(all[i]);
-                if (nc != null && nc.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)) return cm.bindProcessToNetwork(all[i]);
+                if (nc == null || !nc.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)) continue;
+                // The Receiver hotspot / Wi-Fi Direct network has no validated
+                // internet; a home router does. Prefer the unvalidated one so
+                // uploads are not pinned to the wrong Wi-Fi when both exist.
+                if (!nc.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED))
+                    return cm.bindProcessToNetwork(all[i]);
+                if (fallback == null) fallback = all[i];
             }
+            if (fallback != null) return cm.bindProcessToNetwork(fallback);
+            // No Wi-Fi client network (e.g. this phone IS the hotspot host):
+            // clear any stale binding to a vanished network, which otherwise
+            // silently breaks every upload until the app restarts.
+            cm.bindProcessToNetwork(null);
         } catch (Throwable e) { }
         return false;
     }

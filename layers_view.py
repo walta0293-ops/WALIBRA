@@ -286,6 +286,11 @@ class LayersView(FloatLayout):
             if s != last_s[0]: last_s[0] = s; self._set_text(lbl, s)
         lbl.bind(size=refresh, font_size=refresh)
         self._set_text(lbl, shape(full))
+        # The label may be built before layout gives it its real size; wrap
+        # again next frame so the first/replacement text is never left
+        # wrapped for a 100px box (invisible or clipped) until a resize.
+        Clock.schedule_once(lambda dt: refresh(), 0)
+        Clock.schedule_once(lambda dt: refresh(), 0.25)
         if d.get("autofit"): self._auto_shrink(lbl)
         if d.get("autocolor"): self._autocolor(rt, lbl)
         if "{time}" in full and d["anim_in"] not in ("typewriter", "word"):          # live clock: type {time} in the text
