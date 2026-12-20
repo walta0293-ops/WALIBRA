@@ -1,0 +1,12 @@
+# WALIBRA 0.9.0
+
+Faceless TikTok live studio: the Receiver phone is the live display, the Sender phone controls everything remotely. See CHANGES-0.9.0.md (Arabic).
+
+Kivy / Android app (sender + receiver roles, BLE + Wi-Fi).
+
+## Run tests
+    python -m unittest discover -s tests -v
+
+## Build APK
+Automatic: GitHub → Actions → "Build APK" → Run workflow. The APK appears under "Artifacts".
+Local (Linux): `pip install buildozer cython==0.29.36 && buildozer android debug`
