@@ -37,10 +37,14 @@ class SecondImageRefreshTest(unittest.TestCase):
 
 
     def test_scene_prepare_generation_guard(self):
+        # 1.0: generation guard is per layer system (channel), so a text
+        # update can never supersede a media/background preparation.
         s = receiver_src()
-        assert "def prepare(self, content, done, guard=False, on_superseded=None)" in s
+        assert "def prepare(self, content, done, guard=False, on_superseded=None, channel=" in s
         assert "guard=True" in s
-        assert "_scene_gen" in s
+        assert "_gens" in s
+        for ch in ('channel="text"', 'channel="media"', 'channel="background"'):
+            assert ch in s
 
     def test_large_image_downscaled_before_upload(self):
         with open(os.path.join(HERE, "sender_app.py"), encoding="utf-8") as f:

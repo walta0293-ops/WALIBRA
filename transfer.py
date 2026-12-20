@@ -13,22 +13,36 @@ def _get(ip, port, path, timeout=20):
     finally:
         c.close()
 
-def choose_reachable_ip(candidates, port, token, timeout=2.0):
-    """Probe candidate Receiver addresses (hotspot + Wi-Fi Direct can be on
-    together) and return the first that answers /space, else the first."""
+def probe_receiver(ip, port, timeout=2.0):
+    """True if a WALIBRA media server answers at ip:port. The probe is
+    deliberately UNAUTHENTICATED: the Receiver replies 403 {"error":
+    "token"}, which identifies it without ever sending the upload token
+    to an address that might turn out to be a router or another phone
+    (gateway fallbacks are guessed addresses)."""
+    try:
+        status, d = _get(ip, port, "/space", timeout=timeout)
+    except Exception:
+        return False
+    return status == 200 or (status == 403 and isinstance(d, dict)
+                             and d.get("error") == "token")
+
+
+def choose_reachable_ip(candidates, port, token="", timeout=2.0):
+    """Probe candidate Receiver addresses (advertised + gateway fallbacks)
+    and return the first that answers, or "" when none does. Returning a
+    dead address here used to make every upload retry the same wrong IP
+    and fail with no explanation. `token` is accepted for compatibility
+    but never sent by the probe (see probe_receiver)."""
     seen = []
     for ip in candidates or []:
         ip = str(ip or "").strip()
         if ip and ip not in seen:
             seen.append(ip)
     for ip in seen:
-        try:
-            status, _d = _get(ip, port, "/space?t=" + str(token), timeout=timeout)
-            if status == 200:
-                return ip
-        except Exception:
-            continue
-    return seen[0] if seen else ""
+        if probe_receiver(ip, port, timeout=timeout):
+            return ip
+    return ""
+
 
 _digest_cache = {}
 
@@ -122,3 +136,29 @@ def upload_pyproject(ip, port, token, proj, path, rel=None, progress=None, timeo
         return body
     finally:
         c.close()
+
+
+def upload_resumable_multi(candidates, port, token, path, progress=None):
+    """Upload to the first candidate address that works. A single stale
+    advertised address (hotspot restarted, subnet changed) must not fail
+    the whole send when another candidate reaches the Receiver."""
+    errors = []
+    for ip in candidates or []:
+        ip = str(ip or "").strip()
+        if not ip:
+            continue
+        # Probe unauthenticated first: the upload token must never be
+        # sent to a guessed gateway address that is not the Receiver.
+        if not probe_receiver(ip, port):
+            errors.append("%s: لا يرد" % ip)
+            continue
+        try:
+            return ip, upload_resumable(ip, port, token, path,
+                                        progress=progress, retries=1)
+        except Cancelled:
+            raise
+        except Exception as e:
+            errors.append("%s: %s" % (ip, e))
+    raise RuntimeError("تعذر الوصول إلى جهاز العرض عبر الواي فاي على أي عنوان (%s). "
+                       "تأكد أن نقطة الاتصال تعمل في هاتف المستقبل وأن هذا الهاتف "
+                       "مشبوك عليها، ثم أعد الإرسال" % ("؛ ".join(errors) or "لا عناوين"))

@@ -19,7 +19,7 @@ class ConnectionAuditFixes(unittest.TestCase):
 
     def test_hello_repeats_until_rinfo(self):
         s = src("sender_app.py")
-        assert "not self.rinfo and now_t" in s
+        assert "not (self.rinfo and self.rinfo.get(\"wifi\"))" in s
 
     def test_rinfo_only_from_trusted_ack(self):
         s = src("sender_app.py")
@@ -47,7 +47,7 @@ class ConnectionAuditFixes(unittest.TestCase):
     def test_http_server_retried_and_py_gated(self):
         s = src("receiver_app.py")
         assert "def start_http(self):" in s
-        assert 'py_dir=self.pydir if self.settings.get("allow_py") else None' in s
+        assert 'py_dir=lambda: self.pydir if self.settings.get("allow_py") else None' in s  # live gate
 
     def test_ble_write_retry_bounded_and_recovers(self):
         s = src("java/org/bleremote/BleClient.java")

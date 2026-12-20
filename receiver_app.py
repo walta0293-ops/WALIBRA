@@ -1,8 +1,11 @@
-"""Receiver v3: pure white until Sender sends an explicit command. Approved content persists.
-Understands: hello, apply_scene, apply_design, apply_playlist, store_project, play_project,
-clear, hide, restore, reload, next, prev, emergency, emergency_off, ping.
-Media arrives over Wi-Fi (mediaserver.py); BLE carries the commands."""
-import colorsys, json, os, secrets, threading, uuid
+"""WALIBRA 1.0 Receiver: independent layer systems owned by this phone.
+
+Background system (Receiver-owned, persisted, rendered here) stays fixed
+across every Sender command. Text and media are separate layers above it,
+each replaced by its own command (set_background / set_text / set_media,
+clear_text / clear_media); legacy full scenes are decomposed into the same
+systems. Media arrives over Wi-Fi (mediaserver.py); BLE carries commands."""
+import colorsys, json, os, secrets, threading, time, uuid
 from kivy.animation import Animation
 from kivy.app import App
 from kivy.clock import Clock
@@ -42,9 +45,11 @@ import pyrun, pyfiles
 import zones as Z
 from zones_view import ZonesView
 import livekit
+import steps as ST
 import stickman as SM
 import ideas as ID
 from animated_bg import AnimatedBg
+from layerstate import LayerState, normalize_background
 
 PORT = 8765
 
@@ -303,13 +308,24 @@ class Stage(FloatLayout):
             self.c = Color(1, 1, 1, 1)
             self.r = Rectangle(pos=self.pos, size=self.size)
         self.bind(pos=self._u, size=self._u)
-        self._evs = []; self._fx = []; self.lbl = None; self.lv = None; self.zv = None; self.pv = None; self.abg = None
+        self._evs = []; self._fx = []; self._text_evs = []; self.lbl = None; self.lv = None; self.zv = None; self.pv = None; self.abg = None
+        # 1.0 layer containers, bottom -> top. The background container is
+        # NEVER cleared by text/media renders: the background belongs to
+        # the Receiver system, text/media are independent layers above it.
+        self.bg_box = FloatLayout(size_hint=(1, 1), pos_hint={"x": 0, "y": 0})
+        self.media_box = FloatLayout(size_hint=(1, 1), pos_hint={"x": 0, "y": 0})
+        self.content_box = FloatLayout(size_hint=(1, 1), pos_hint={"x": 0, "y": 0})
+        self.text_box = FloatLayout(size_hint=(1, 1), pos_hint={"x": 0, "y": 0})
+        for box in (self.bg_box, self.media_box, self.content_box, self.text_box):
+            self.add_widget(box)
+        self._bg_key = None
+        self.has_video = False
 
     def _u(self, *a): self.r.pos, self.r.size = self.pos, self.size
 
-    def _sched(self, fn, dt, once=False, fx=False):
+    def _sched(self, fn, dt, once=False, fx=False, text=False):
         ev = (Clock.schedule_once if once else Clock.schedule_interval)(fn, dt)
-        (self._fx if fx else self._evs).append(ev); return ev
+        (self._fx if fx else self._text_evs if text else self._evs).append(ev); return ev
 
     def _clear_fx(self):
         for e in self._fx: e.cancel()
@@ -317,58 +333,94 @@ class Stage(FloatLayout):
         if self.lbl: Animation.cancel_all(self.lbl); self.lbl.opacity = 1
 
     def stop(self):
-        for view in (self.abg, self.pv, self.lv, self.zv):
+        # Stops content layers only; the Receiver background keeps running.
+        for view in (self.pv, self.lv, self.zv):
             try:
                 if view: view.stop()
             except Exception: pass
-        self.abg = None
         self._clear_fx()
-        for e in self._evs: e.cancel()
-        self._evs = []
+        for e in self._evs + self._text_evs: e.cancel()
+        self._evs = []; self._text_evs = []
         self.has_video = False
         self.app.stop_media()
 
-    def apply_fixed_bg(self):
-        """Fixed Receiver background (set from the Sender): stays behind every scene until it is changed or removed."""
+    def _clear_content_boxes(self):
+        for box in (self.media_box, self.content_box, self.text_box):
+            box.clear_widgets()
+        self.lbl = None; self.lv = None; self.zv = None; self.pv = None
+
+    def render_background(self, force=False):
+        """Render ONLY the Receiver-owned background layer.
+
+        Called at startup and on an explicit background command. Text and
+        media renders never call this with force, and the background widget
+        is never cleared by them -- so a text update cannot hide behind,
+        or wait for, a background change.
+        """
+        bg = normalize_background(getattr(self.app, "layers_state", None).background
+                                  if getattr(self.app, "layers_state", None) else
+                                  self.app.settings.get("fixed_bg"))
+        key = (bg.get("kind"), bg.get("color"), bg.get("name"), bg.get("fit"), bg.get("animated"))
+        if not force and key == self._bg_key and (bg["kind"] in ("none", "color") or self.bg_box.children):
+            return
+        self._bg_key = key
+        if self.abg is not None:
+            try: self.abg.stop()
+            except Exception: pass
+            self.abg = None
+        self.bg_box.clear_widgets()
         try:
-            fb = self.app.settings.get("fixed_bg") or {}
-            if fb.get("kind") == "color":
-                self.c.rgba = H(str(fb.get("color", "#000000")))
-            elif fb.get("kind") == "image":
-                p = self.app.media_path({"name": fb.get("name", "")})
+            if bg["kind"] == "color":
+                self.c.rgba = H(bg["color"])
+            elif bg["kind"] == "animated":
+                self.c.rgba = H(bg.get("color", "#0D1017"))
+                self.abg = AnimatedBg(bg["animated"], size_hint=(1, 1))
+                self.bg_box.add_widget(self.abg)
+            elif bg["kind"] == "image":
+                p = self.app.media_path({"name": bg.get("name", "")})
                 if p:
                     self.c.rgba = (0, 0, 0, 1)
-                    fit = resolve_fit(fb.get("fit") or "auto", p)      # measured against the real screen
+                    fit = resolve_fit(bg.get("fit") or "auto", p)
                     try: img = Image(source=p, fit_mode=fit, size_hint=(1, 1), nocache=True)
                     except TypeError: img = Image(source=p, allow_stretch=True, keep_ratio=False, size_hint=(1, 1), nocache=True)
-                    self.add_widget(img, index=len(self.children))          # bottom of the stack
-        except Exception as e: print("fixed bg:", e)
+                    self.bg_box.add_widget(img)
+                else:
+                    self.c.rgba = (0, 0, 0, 1)
+            else:
+                self.c.rgba = (1, 1, 1, 1)
+        except Exception as e:
+            print("background:", e)
+
+    # Backwards-compatible name (older call sites / tests).
+    def apply_fixed_bg(self):
+        self.render_background(force=True)
 
     def render(self, c, animate=True):
         # Snapshot the outgoing scene so the chosen transition can fade/slide
         # the OLD image away over the NEW one (previously it vanished instantly).
         mode = TPL.normalize_transition(self.app.settings.get("transition", "none")) if animate else "none"
         snapshot = None
-        if mode != "none" and self.children:
+        # Never snapshot over a native video (GPU readback stalls, and the
+        # snapshot cannot contain the video anyway).
+        if mode != "none" and self.children and not getattr(self, "has_video", False):
             try:
                 snapshot = self.export_as_image()
                 snapshot.size_hint = (1, 1); snapshot.pos_hint = {"center_x": .5, "center_y": .5}
             except Exception:
                 snapshot = None
-        self.stop(); self.clear_widgets(); self.lbl = None; self.lv = None; self.zv = None; self.pv = None; self.abg = None
+        self.stop(); self._clear_content_boxes()
         Animation.cancel_all(self); self.opacity = 1; self.pos = (0, 0)
+        self.render_background()
         if not c:
-            self.c.rgba = (1, 1, 1, 1); self.apply_fixed_bg(); return
+            return
         try:
             (self.scene if c["kind"] == "scene" else self.design)(c["d"])
-            self.apply_fixed_bg()
         except Exception:
             import traceback
             tb = traceback.format_exc()
             import crashguard; crashguard.record(tb)
-            self.stop(); self.clear_widgets(); self.lbl = None; self.lv = None; self.zv = None; self.pv = None; self.abg = None
-            self.c.rgba = (1, 1, 1, 1)
-            self.add_widget(Label(text="Render error:\n" + tb[-700:], color=(0.8, 0, 0, 1), font_size="13sp",
+            self.stop(); self._clear_content_boxes()
+            self.text_box.add_widget(Label(text="Render error:\n" + tb[-700:], color=(0.8, 0, 0, 1), font_size="13sp",
                                   halign="left", valign="top", size_hint=(1, 1)))
             return
         if animate: self.transition_between(snapshot, mode)
@@ -394,8 +446,19 @@ class Stage(FloatLayout):
         elif mode == "zoom":
             props = {"opacity": 0, "size_hint": (1.35, 1.35)}
         anim = Animation(duration=duration, t="out_quad", **props)
-        anim.bind(on_complete=lambda *_: self.remove_widget(snapshot) if snapshot.parent is self else None)
+        def drop_snapshot(*_):
+            if snapshot.parent is self:
+                self.remove_widget(snapshot)
+            # Whatever the transition did, text layers finish on top.
+            lv = getattr(self, "lv", None)
+            if lv is not None and lv.parent is self.text_box:
+                self.text_box.remove_widget(lv); self.text_box.add_widget(lv)
+        anim.bind(on_complete=drop_snapshot)
         anim.start(snapshot)
+        # Failsafe: a snapshot that never finishes animating used to cover
+        # the new scene forever -- old text stayed on screen and new text
+        # only appeared after a background change forced a redraw.
+        Clock.schedule_once(drop_snapshot, duration + 0.6)
 
     def transition_in(self, mode):
         mode = TPL.normalize_transition(mode)
@@ -424,35 +487,19 @@ class Stage(FloatLayout):
         c = PL.clean_cfg(cfg)
         self.c.rgba = H(PL.STYLES[c["style"]]["bg"])
         self.pv = PaperView(c, font=FONT if os.path.exists(FONT) else "", fonts=BUNDLED, size_hint=(1, 1))
-        self.add_widget(self.pv)
+        self.content_box.add_widget(self.pv)
 
     def scene(self, sc):
-        self.c.rgba = H(sc.get("bg", "#FFFFFF"))
-        if sc.get("animated_bg") in livekit.ANIMATED_BGS and not (sc.get("visual") or {}).get("kind"):
-            self.abg = AnimatedBg(sc["animated_bg"], size_hint=(1, 1))
-            self.add_widget(self.abg)
+        # Background is rendered by render_background() from Receiver state;
+        # a scene dict never paints or replaces it here.
+        pass
         if isinstance(sc.get("paper"), dict) and sc["paper"].get("text"):
             return self.paper_scene(sc["paper"])
         if sc.get("zones"): self.zones_scene(sc)           # split screen: independent zones
         t = sc.get("text") or {}
         msgs = [m for m in t.get("msgs", []) if str(m).strip()]
         v, a = sc.get("visual"), sc.get("audio")
-        vpath = self.app.media_path(v) if v else None
-        # Videos selected from the Receiver gallery are played from their original
-        # content:// URI. Images are cached locally because Kivy Image needs a file path.
-        video = bool(v) and v.get("kind") == "video" and (v.get("src") == "gallery" or bool(vpath))
-        if vpath and v.get("kind") == "image":
-            fit = resolve_fit(v.get("fit") or "auto", vpath)
-            try: z = max(0.2, min(8.0, float(v.get("zoom", 1.0) or 1.0)))
-            except (TypeError, ValueError): z = 1.0
-            self.add_widget(Image(source=vpath, fit_mode=fit, size_hint=(z, z), pos_hint={"center_x": .5, "center_y": .5}, nocache=True))
-        self.has_video = bool(video)
-        if video:
-            if any(k in v for k in ("x", "y", "w", "h")):      # video with its own position/size (numbers set on the Sender)
-                self.app.play_video_box(v)
-            else:
-                self.app.play_video_media(v, bool(v.get("loop", True)), str(msgs[0]) if msgs else "",
-                                          t.get("color", "#FFFFFF"), int(t.get("size", 48)))
+        video = self.show_visual(v, msgs, t)
         if a:
             self.app.play_audio_media(a, bool(a.get("loop", True)))
         if msgs and not video: self.text_layer(t, msgs)
@@ -461,17 +508,80 @@ class Stage(FloatLayout):
         if sc.get("countdown_secs"): self.countdown_layer(sc["countdown_secs"])
         if isinstance(sc.get("raffle"), dict): self.raffle_layer(sc["raffle"])
 
+    def clear_text_widgets(self):
+        """Remove only the text layer; background and media keep running."""
+        self._clear_fx()
+        for e in self._text_evs: e.cancel()
+        self._text_evs = []
+        if self.lv is not None:
+            try: self.lv.stop()
+            except Exception: pass
+        self.text_box.clear_widgets()
+        self.lbl = None; self.lv = None
+
+    def replace_text(self, state):
+        """Apply a text-system update in place: background and any playing
+        media are untouched, the new text replaces the old immediately."""
+        self.clear_text_widgets()
+        layers = state.layers or []
+        t = state.text or {}
+        msgs = [m for m in t.get("msgs", []) if str(m).strip()]
+        if getattr(self, "has_video", False):
+            if layers:
+                self.app.video_overlay(S.normalize_scene({"layers": layers})["layers"])
+            elif msgs:
+                self.app.video_overlay([{"id": "main", "kind": "text", "text": msgs[0],
+                                         "x": 0.04, "y": 0.06, "w": 0.92, "h": 0.18,
+                                         "size": 0.09, "color": t.get("color", "#FFFFFF"),
+                                         "bg": "#000000", "bg_opacity": 0.45, "align": "center"}])
+        else:
+            if msgs:
+                self.text_layer(t, msgs)
+            if layers:
+                self.show_layers(S.normalize_scene({"layers": layers})["layers"])
+        if state.countdown_secs:
+            self.countdown_layer(state.countdown_secs)
+        if isinstance(state.raffle, dict):
+            self.raffle_layer(state.raffle)
+        self._force_redraw()
+
+    def clear_media_widgets(self):
+        self.media_box.clear_widgets()
+        self.has_video = False
+
+    def show_visual(self, v, msgs=(), t=None):
+        """Show/replace only the visual media slot (image or video)."""
+        t = t or {}
+        self.media_box.clear_widgets()
+        vpath = self.app.media_path(v) if v else None
+        # Videos selected from the Receiver gallery are played from their original
+        # content:// URI. Images are cached locally because Kivy Image needs a file path.
+        video = bool(v) and v.get("kind") == "video" and (v.get("src") == "gallery" or bool(vpath))
+        if vpath and v.get("kind") == "image":
+            fit = resolve_fit(v.get("fit") or "auto", vpath)
+            try: z = max(0.2, min(8.0, float(v.get("zoom", 1.0) or 1.0)))
+            except (TypeError, ValueError): z = 1.0
+            self.media_box.add_widget(Image(source=vpath, fit_mode=fit, size_hint=(z, z), pos_hint={"center_x": .5, "center_y": .5}, nocache=True))
+        self.has_video = bool(video)
+        if video:
+            if any(k in v for k in ("x", "y", "w", "h")):
+                self.app.play_video_box(v)
+            else:
+                self.app.play_video_media(v, bool(v.get("loop", True)), str(msgs[0]) if msgs else "",
+                                          t.get("color", "#FFFFFF"), int(t.get("size", 48)))
+        return video
+
     def countdown_layer(self, secs):
         try: left = [max(5, min(600, int(secs)))]
         except (TypeError, ValueError): left = [30]
         l = lab(str(left[0]), "54sp", "#FFD54F", size_hint=(.4, .14),
                 pos_hint={"center_x": .5, "top": .99}, halign="center")
-        self.add_widget(l)
+        self.text_box.add_widget(l)
         def tick(dt):
             left[0] -= 1
             l.text = shape(str(left[0]) if left[0] > 0 else "انتهى الوقت")
             return left[0] > 0
-        self._sched(tick, 1.0)
+        self._sched(tick, 1.0, text=True)
 
     def raffle_layer(self, raffle):
         names = [str(n) for n in (raffle.get("names") or []) if str(n).strip()][:50]
@@ -479,7 +589,7 @@ class Stage(FloatLayout):
         if not names or not winner: return
         l = lab(names[0], "48sp", "#FFFFFF", size_hint=(.9, .2),
                 pos_hint={"center_x": .5, "center_y": .42}, halign="center")
-        self.add_widget(l)
+        self.text_box.add_widget(l)
         st = {"i": 0, "n": 0}
         def spin(dt):
             st["n"] += 1
@@ -489,20 +599,48 @@ class Stage(FloatLayout):
             st["i"] = (st["i"] + 1) % len(names)
             l.text = shape(names[st["i"]])
             return True
-        self._sched(spin, 0.1)
+        self._sched(spin, 0.1, text=True)
 
     def show_layers(self, layers):
         """Layers go into a Kivy view, except over a video: the native player covers Kivy, so native overlay views are used."""
         if getattr(self, "has_video", False):
             self.app.video_overlay(layers); return
         if self.lv is None:
-            self.lv = LayersView(font=FONT, fonts=BUNDLED, resolver=self.app.layer_media_path)
-            self.add_widget(self.lv)
+            self.lv = LayersView(font=FONT, fonts=BUNDLED, resolver=self.app.layer_media_path,
+                                 size_hint=(1, 1), pos_hint={"x": 0, "y": 0})
+        # Text must always end up ABOVE the visual/fixed background, on the
+        # first send and on every replacement. Re-adding the view puts it
+        # on top of whatever the scene added before it; previously a
+        # text-only update could stay behind the background image (or a
+        # stale transition snapshot) until a background change forced a
+        # full redraw -- the exact symptom reported.
+        if self.lv.parent is self.text_box:
+            self.text_box.remove_widget(self.lv)
+        self.text_box.add_widget(self.lv)
         self.lv.set_layers(layers)
+        self._force_redraw()
+
+    def _force_redraw(self):
+        """Next frame: exact stage size + fresh label textures, so a text
+        update is visible immediately instead of waiting for a resize or
+        background change to invalidate the canvas."""
+        def redraw(dt):
+            lv = getattr(self, "lv", None)
+            if lv is not None and lv.parent is self.text_box:
+                lv.pos = self.pos; lv.size = self.size
+                for rt in list(getattr(lv, "rt", {}).values()):
+                    lbl = getattr(rt, "lbl", None)
+                    if lbl is not None:
+                        try: lbl.texture_update()
+                        except Exception: pass
+            try: self.canvas.ask_update()
+            except Exception: pass
+        Clock.schedule_once(redraw, 0)
+        Clock.schedule_once(redraw, 0.25)
 
     def zones_scene(self, sc):
         self.zv = ZonesView(self.app, font=FONT if os.path.exists(FONT) else "", size_hint=(1, 1))
-        self.add_widget(self.zv)
+        self.content_box.add_widget(self.zv)
         self.zv.build(sc["zones"])
 
     def text_layer(self, t, msgs):
@@ -514,7 +652,7 @@ class Stage(FloatLayout):
         fnt = BUNDLED.get(str(t.get("font", ""))) or None; self._tfont = fnt
         if mode in ("ticker_h", "ticker_v"):
             txt = ("     ".join(map(str, msgs))) if mode == "ticker_h" else "\n\n".join(map(str, msgs))
-            self._sched(lambda dt: self.ticker(txt, size, color, align, mode, t.get("tdir", "r2l"), speed), 0.2, once=True)
+            self._sched(lambda dt: self.ticker(txt, size, color, align, mode, t.get("tdir", "r2l"), speed), 0.2, once=True, text=True)
             return
         # Optional normalized placement sent by Sender's touch-drag preview.
         # Defaults preserve the original centered full-screen layout for old scenes.
@@ -525,7 +663,7 @@ class Stage(FloatLayout):
         l = lab("", size, color, font=fnt, size_hint=(w, h), pos_hint={"x": x, "y": y},
                 halign=align, valign="middle")
         l.bind(size=lambda i, v: setattr(i, "text_size", (v[0] * 0.92, v[1] * 0.92)))
-        self.add_widget(l); self.lbl = l
+        self.text_box.add_widget(l); self.lbl = l
         st = {"i": 0}
         def show(dt=0):
             self._clear_fx()
@@ -534,7 +672,7 @@ class Stage(FloatLayout):
         if len(msgs) > 1:
             hold = max(2, int(t.get("hold", 5) or 5))
             def nxt(dt): st["i"] += 1; show()
-            self._sched(nxt, hold)
+            self._sched(nxt, hold, text=True)
 
     def _typewriter(self, l, txt, speed):
         """Letter by letter. The whole text is laid out from the first frame and the unrevealed part is hidden
@@ -582,7 +720,7 @@ class Stage(FloatLayout):
         v = 40.0 * speed
         if mode == "ticker_h":
             l = lab(txt, size, color, font=getattr(self, "_tfont", None), size_hint=(None, None)); l.texture_update(); l.size = l.texture_size
-            self.add_widget(l)
+            self.text_box.add_widget(l)
             left = tdir == "r2l"
             l.x = self.right if left else self.x - l.width
             def step(dt):
@@ -593,15 +731,15 @@ class Stage(FloatLayout):
                 else:
                     l.x += v * dt
                     if l.x > self.right: l.x = self.x - l.width
-            self._sched(step, 1 / 60.0)
+            self._sched(step, 1 / 60.0, text=True)
         else:
             l = lab(txt, size, color, font=getattr(self, "_tfont", None), size_hint=(None, None), halign=align)
             l.text_size = (self.width * 0.92, None); l.texture_update(); l.size = l.texture_size
-            self.add_widget(l); l.center_x = self.center_x; l.y = self.y - l.height
+            self.text_box.add_widget(l); l.center_x = self.center_x; l.y = self.y - l.height
             def step(dt):
                 l.center_x = self.center_x; l.y += v * dt
                 if l.y > self.top: l.y = self.y - l.height
-            self._sched(step, 1 / 60.0)
+            self._sched(step, 1 / 60.0, text=True)
 
     # ---------- designed screen ----------
     def _el_label(self, e, frac, shadow=False):
@@ -634,7 +772,16 @@ class Stage(FloatLayout):
         return l
 
     def design(self, d):
-        self.c.rgba = H(d.get("bg", "#FFFFFF")); dyn = []
+        # A design carries its own backdrop as content (above the Receiver
+        # background, below its elements); it does not replace the
+        # Receiver-owned background system.
+        backdrop = FloatLayout(size_hint=(1, 1))
+        with backdrop.canvas.before:
+            Color(*H(d.get("bg", "#FFFFFF")))
+            rect = Rectangle(pos=backdrop.pos, size=backdrop.size)
+        backdrop.bind(pos=lambda i, v: setattr(rect, "pos", v), size=lambda i, v: setattr(rect, "size", v))
+        self.content_box.add_widget(backdrop)
+        dyn = []
         for e in d.get("els", []):
             if e.get("hidden"):
                 continue
@@ -642,7 +789,7 @@ class Stage(FloatLayout):
             for shadow in ((True, False) if e.get("shadow") else (False,)):
                 l = self._el_label(e, frac, shadow)
                 if dyn_text(e) is not None: dyn.append((l, e))
-                self.add_widget(l)
+                self.content_box.add_widget(l)
         def tick(dt):
             for l, e in dyn: l.text = shape(dyn_text(e))
         if dyn: tick(0); self._sched(tick, 1.0)
@@ -689,11 +836,22 @@ class ReceiverApp(App):
             import typesound; typesound.enabled = bool(self.settings.get("type_sound", True))   # key sounds for letter-by-letter text
         except Exception: pass
         self._sync_py_button()
+        saved_layers = None
         try:
             with open(self.store, encoding="utf-8") as f:
                 data = json.load(f)
             self.base = data.get("content"); self.seen = set(data.get("seen", []))
+            saved_layers = data.get("layers")
         except Exception: pass
+        # 1.0: Receiver-owned layer state. Migrate a pre-1.0 saved scene +
+        # fixed_bg setting into independent background/text/media systems.
+        if isinstance(saved_layers, dict):
+            self.layers_state = LayerState.from_dict(saved_layers)
+        else:
+            self.layers_state = LayerState.migrate(self.base, self.settings.get("fixed_bg"))
+        if isinstance(self.base, dict) and self.base.get("kind") == "scene":
+            self.base = None      # scene content now lives in the layer systems
+        self._sync_bg_setting()
         try:
             with open(self.pstore, encoding="utf-8") as f: self.projects = json.load(f)
         except Exception: pass
@@ -701,7 +859,7 @@ class ReceiverApp(App):
         return self.root
 
     def _build_connection_panel(self):
-        panel = FloatLayout(size_hint=(.90, .42), pos_hint={"center_x": .5, "center_y": .5})
+        panel = FloatLayout(size_hint=(.94, .66), pos_hint={"center_x": .5, "center_y": .5})
         with panel.canvas.before:
             Color(*H(TH.SURFACE)[:3], .97)
             panel._bg = RoundedRectangle(pos=panel.pos, size=panel.size, radius=[dp(26)])
@@ -713,11 +871,15 @@ class ReceiverApp(App):
         panel.bind(pos=_sync, size=_sync)
         panel.add_widget(lab("جهاز العرض WALIBRA", "25sp", TH.TEXT,
                              size_hint=(1, .20), pos_hint={"x": 0, "top": .98}, halign="center"))
-        panel.add_widget(lab("اضغط الزر لتفعيل استقبال الاتصال، ثم افتح Sender واضغط «بحث واتصال»",
-                             "15sp", TH.MUTED, size_hint=(.92, .28),
-                             pos_hint={"center_x": .5, "y": .47}, halign="center", valign="middle"))
+        panel.add_widget(lab("اتبع الخطوات بالترتيب، وكل خطوة تقول «تم ✔» فقط بعد التحقق منها فعلياً",
+                             "15sp", TH.MUTED, size_hint=(.92, .10),
+                             pos_hint={"center_x": .5, "y": .80}, halign="center", valign="middle"))
+        self.steps_label = lab("", "16sp", TH.TEXT, size_hint=(.94, .34),
+                               pos_hint={"center_x": .5, "y": .45}, halign="right", valign="top")
+        self.steps_label.bind(size=lambda w, v: setattr(w, "text_size", v))
+        panel.add_widget(self.steps_label)
         self.connection_status = lab("جارٍ تجهيز استقبال الاتصال...", "16sp", "#1B7F5C",
-                                      size_hint=(.94, .17), pos_hint={"center_x": .5, "y": .29},
+                                      size_hint=(.94, .13), pos_hint={"center_x": .5, "y": .31},
                                       halign="center", valign="middle")
         self.connection_status.bind(size=lambda w, v: setattr(w, "text_size", v))
         panel.add_widget(self.connection_status)
@@ -749,6 +911,16 @@ class ReceiverApp(App):
                            size_hint=(.20, .22), pos_hint={"x": .77, "y": .045})
         rm_button.bind(on_release=lambda *a: self.clear_background())
         panel.add_widget(rm_button)
+        hs_button = RoundBtn(text=shape("فتح إعدادات نقطة الاتصال"), font_name=FONT, font_size="15sp",
+                             color=(1, 1, 1, 1), background_normal="", background_color=H(TH.GREEN),
+                             size_hint=(.48, .11), pos_hint={"x": .02, "y": .165})
+        hs_button.bind(on_release=lambda *a: self.open_hotspot_settings())
+        panel.add_widget(hs_button)
+        wf_button = RoundBtn(text=shape("فتح إعدادات الواي فاي"), font_name=FONT, font_size="15sp",
+                             color=(1, 1, 1, 1), background_normal="", background_color=H(TH.ACCENT),
+                             size_hint=(.48, .11), pos_hint={"right": .98, "y": .165})
+        wf_button.bind(on_release=lambda *a: self.open_wifi_settings())
+        panel.add_widget(wf_button)
         self.receiver_panel = panel
 
     def _show_connection_panel(self, visible):
@@ -802,8 +974,10 @@ class ReceiverApp(App):
                     name = str(self.mh.copyUri(self.act, uri, self.rdir))
                     def fin(dt):
                         if name:
-                            self.settings["fixed_bg"] = {"kind": "image", "name": name}; self.save_settings()
-                            self._set_connection_status("تم تعيين الخلفية", "#8FE3C1"); self.refresh()
+                            self.layers_state.set_background({"kind": "image", "name": name})
+                            self._sync_bg_setting(); self.save_settings(); self.save()
+                            self.stage.render_background(force=True)
+                            self._set_connection_status("تم تعيين الخلفية", "#8FE3C1")
                         else: self._set_connection_status("تعذر قراءة الصورة", "#B83A3A")
                     Clock.schedule_once(fin, 0)
                 threading.Thread(target=work, daemon=True).start()
@@ -812,7 +986,9 @@ class ReceiverApp(App):
         except Exception as e: self._set_connection_status("تعذر فتح المعرض: " + str(e), "#B83A3A")
 
     def clear_background(self):
-        self.settings.pop("fixed_bg", None); self.save_settings(); self.refresh()
+        self.layers_state.set_background({"kind": "none"})
+        self._sync_bg_setting(); self.save_settings(); self.save()
+        self.stage.render_background(force=True)
         self._set_connection_status("تمت إزالة الخلفية", "#8FE3C1")
 
     def bring_to_front_once(self):
@@ -828,6 +1004,29 @@ class ReceiverApp(App):
             autoclass("org.bleremote.KioskHelper").bringToFront(self.act)
         except Exception as e:
             print("bring_to_front:", e)
+
+    def wifi_helper(self):
+        if getattr(self, "_wh", None) is None:
+            try:
+                from jnius import autoclass
+                self._wh = autoclass("org.bleremote.WifiHelper")
+            except Exception:
+                self._wh = False
+        return self._wh or None
+
+    def open_wifi_settings(self):
+        wh = self.wifi_helper()
+        try:
+            if wh and self.act: wh.openWifiSettings(self.act)
+        except Exception:
+            pass
+
+    def open_hotspot_settings(self):
+        wh = self.wifi_helper()
+        try:
+            if wh and self.act: wh.openHotspotSettings(self.act)
+        except Exception:
+            pass
 
     def update_receiver_status(self, dt=0):
         try:
@@ -850,7 +1049,21 @@ class ReceiverApp(App):
             msg, color = ("تعذّر إعلان البلوتوث بكل الصيغ (" + state + ") — أغلق البلوتوث وافتحه ثم اضغط تشغيل الاتصال، وإن تكرر أعد تشغيل الهاتف", "#B83A3A")
         else:
             msg, color = messages.get(state, ("حالة الاتصال: " + state, "#DCE8F5"))
+        if time.time() - getattr(self, "_ip_t", 0) > 5:
+            self._ip_t = time.time(); self._ip_cache = self._ips()
+        ips = getattr(self, "_ip_cache", "")
+        msg += "\nعنوان الواي فاي: " + (ips if ips else "لا يوجد — شغّل نقطة الاتصال في هذا الهاتف")
         self._set_connection_status(msg, color)
+        if hasattr(self, "steps_label"):
+            facts = {"hotspot_or_ip": bool(ips),
+                     "ble_advertising": state in ("advertising", "connected")
+                     or state.startswith("adv_retrying_"),
+                     "sender_paired": bool(getattr(self.sec, "paired", False))
+                     and state == "connected",
+                     "display_ok": bool(getattr(self, "_display_ok", False))}
+            txt = shape(ST.format_steps(ST.receiver_steps(facts)))
+            if self.steps_label.text != txt:
+                self.steps_label.text = txt
         if state != "connected":
             self._brought_front = False
         return True
@@ -926,7 +1139,9 @@ class ReceiverApp(App):
     def on_pause(self): return True
     def on_resume(self):
         keep_awake()
+        self._ip_t = 0            # back from settings: re-detect IPs now
         if self.ble: self.ble_check(0)
+        self.update_receiver_status()
         if self.settings.get("brightness") is not None: set_brightness(self.settings["brightness"])
 
     def save_settings(self):
@@ -960,7 +1175,7 @@ class ReceiverApp(App):
             self.http_srv = mediaserver.start(PORT, self.token, self.rdir,
                               lambda: str(self.mh.listMedia(self.act)) if self.mh else "[]",
                               lambda uri: (lambda b: bytes((x & 0xFF) for x in b) if b else None)(self.mh.thumb(self.act, uri, 256)) if self.mh else None,
-                              py_dir=self.pydir if self.settings.get("allow_py") else None)
+                              py_dir=lambda: self.pydir if self.settings.get("allow_py") else None)
         except Exception as e:
             self.http_srv = None
             print("http server:", e)
@@ -1040,6 +1255,7 @@ class ReceiverApp(App):
 
     def update_layers(self, layers):
         """New layers for the scene that is on screen; a playing video is not touched."""
+        self._show_connection_panel(False)
         self.stage.show_layers(S.normalize_scene({"layers": layers})["layers"])
 
     def play_audio_media(self, media, loop):
@@ -1056,13 +1272,29 @@ class ReceiverApp(App):
                 if path: self.mh.playAudio(path, loop)
             self.check_media_error("audio")
         except Exception as e: print("audio:", e)
+    def _media_error(self):
+        try:
+            getter = getattr(self.mh, "getLastMediaError", None)
+            return str(getter() if getter else getattr(self.mh, "lastMediaError", "") or "")
+        except Exception:
+            return ""
+
+    def _media_status(self):
+        try:
+            return str(self.mh.status(self.act)) if self.mh else ""
+        except Exception:
+            return ""
+
     def check_media_error(self, kind):
+        # Poll for a few seconds: decode errors often arrive after the old
+        # single 1.8 s check, and then nobody was told anything.
+        state = {"n": 0}
         def check(dt):
-            try:
-                err = str(getattr(self.mh, "lastMediaError", "") or "")
-            except Exception:
-                err = ""
+            state["n"] += 1
+            err = self._media_error()
             if not err:
+                if state["n"] < 6:
+                    Clock.schedule_once(check, 1.0)
                 return
             name = "الفيديو" if kind == "video" else "الصوت"
             msg = "تعذر تشغيل %s على هذا الهاتف (%s). جرّب صيغة %s" % (
@@ -1070,8 +1302,8 @@ class ReceiverApp(App):
             note = lab(msg, "17sp", "#FF8A8A", size_hint=(.94, .16),
                        pos_hint={"center_x": .5, "top": .97}, halign="center", valign="middle")
             self.stage.add_widget(note)
-            Clock.schedule_once(lambda *_: self.stage.remove_widget(note) if note.parent is self.stage else None, 7)
-        Clock.schedule_once(check, 1.8)
+            Clock.schedule_once(lambda *_: self.stage.remove_widget(note) if note.parent is self.stage else None, 10)
+        Clock.schedule_once(check, 1.2)
 
     def stop_media(self):
         if self.mh:
@@ -1103,10 +1335,16 @@ class ReceiverApp(App):
         except Exception:
             import crashguard, traceback; crashguard.record("zone_video failed:\n" + traceback.format_exc())
 
+    def _zones(self):
+        z = self.layers_state.extras.get("zones")
+        if isinstance(z, list):
+            return z
+        b = self.base
+        return b["d"].get("zones") or [] if (b and b.get("kind") == "scene") else []
+
     def control_zone(self, zid, action, value):
         """Pause / resume / restart / volume / mute of ONE video zone. Returns (ok, extra)."""
-        b = self.base
-        zone = Z.find(b["d"].get("zones") or [], zid) if (b and b.get("kind") == "scene") else None
+        zone = Z.find(self._zones(), zid)
         if zone is None or zone.get("kind") != "video": return False, {"result": "هذه المنطقة ليست منطقة فيديو"}
         if self.zvh is None or not self.mh: return False, {"result": "التحكم بالفيديو يعمل على أندرويد فقط"}
         try: self.zvh.control(self.act, zid, action, int(value))
@@ -1117,12 +1355,13 @@ class ReceiverApp(App):
 
     def set_zone(self, z):
         """Replace the content of one zone of the active split-screen scene. Returns (ok, extra)."""
-        b = self.base
-        if not (b and b.get("kind") == "scene" and isinstance(b["d"].get("zones"), list)):
+        holder = {"zones": self._zones()}
+        if not holder["zones"]:
             return False, {"result": "أرسل التقسيم أولاً"}
-        if not Z.apply_zone(b["d"], z): return False, {"result": "المنطقة غير موجودة في التقسيم الحالي"}
+        if not Z.apply_zone(holder, z): return False, {"result": "المنطقة غير موجودة في التقسيم الحالي"}
+        self.layers_state.extras["zones"] = holder["zones"]
         self.save()
-        zone = Z.find(b["d"]["zones"], z["id"]); zv = getattr(self.stage, "zv", None)
+        zone = Z.find(holder["zones"], z["id"]); zv = getattr(self.stage, "zv", None)
         if zv and not self.hidden and not self.emerg: zv.update(zone)
         return True, {"result": "تم تحديث المنطقة"}
 
@@ -1151,11 +1390,14 @@ class ReceiverApp(App):
                         return "صورة الطبقة لم تصل إلى جهاز العرض بعد. أعد الإرسال بعد التأكد من الواي فاي"
         return None
 
-    def prepare(self, content, done, guard=False, on_superseded=None):
+    def prepare(self, content, done, guard=False, on_superseded=None, channel="scene"):
         gen = None
         if guard:
-            self._scene_gen = getattr(self, "_scene_gen", 0) + 1
-            gen = self._scene_gen
+            gens = getattr(self, "_gens", None)
+            if gens is None:
+                gens = self._gens = {}
+            gens[channel] = gens.get(channel, 0) + 1
+            gen = gens[channel]
         """Use Receiver gallery URIs directly for audio/video; cache images for Kivy."""
         d = content["d"]
         scenes = [d] if content["kind"] == "scene" else (d.get("scenes", []) if content["kind"] == "playlist" else [])
@@ -1200,7 +1442,7 @@ class ReceiverApp(App):
                 except Exception as e:
                     print("prepare preview:", e)
             def deliver(dt):
-                if gen is None or gen == getattr(self, "_scene_gen", 0):
+                if gen is None or gen == getattr(self, "_gens", {}).get(channel, 0):
                     done(content)
                 elif on_superseded:
                     on_superseded()
@@ -1208,6 +1450,16 @@ class ReceiverApp(App):
         threading.Thread(target=run, daemon=True).start()
 
     # ---------- state ----------
+    def _sync_bg_setting(self):
+        """Mirror the Receiver background into settings (persistence +
+        backwards compatibility with the fixed_bg setting)."""
+        bg = self.layers_state.background
+        self.settings["background"] = bg
+        if bg["kind"] in ("color", "image"):
+            self.settings["fixed_bg"] = bg
+        else:
+            self.settings.pop("fixed_bg", None)
+
     def current(self):
         if self.emerg: return self.emerg
         if self.hidden: return None
@@ -1215,7 +1467,11 @@ class ReceiverApp(App):
         if b and b["kind"] == "playlist":
             sc = b["d"].get("scenes", [])
             return {"kind": "scene", "d": sc[self.idx % len(sc)]} if sc else None
-        return b
+        if b:
+            return b
+        if self.layers_state.has_content() or self.layers_state.background["kind"] != "none":
+            return {"kind": "scene", "d": self.layers_state.compose()}
+        return None
 
     def _on_resize(self, _win, _size):
         Clock.unschedule(self._resize_refresh)
@@ -1227,8 +1483,27 @@ class ReceiverApp(App):
         except Exception:
             pass
 
+    def _playlist_scene(self):
+        b = self.base
+        if b and b["kind"] == "playlist":
+            sc = b["d"].get("scenes", [])
+            return sc[self.idx % len(sc)] if sc else None
+        return None
+
+    def _apply_playlist_scene(self):
+        sc = self._playlist_scene()
+        if isinstance(sc, dict):
+            self.layers_state.apply_scene(sc, full=True)
+            self._sync_bg_setting()
+        self._pl_applied = self.idx
+
     def refresh(self):
-        content = self.current()
+        if self.base and self.base["kind"] == "playlist" and not self.emerg and not self.hidden:
+            if getattr(self, "_pl_applied", None) != self.idx:
+                self._apply_playlist_scene()
+            content = {"kind": "scene", "d": self.layers_state.compose()}
+        else:
+            content = self.current()
         self.stage.render(content)
         # Show connection controls only while the Receiver is idle/cleared.
         # Real presentation content always has the full screen available.
@@ -1252,16 +1527,26 @@ class ReceiverApp(App):
         if media_ended(st): self.advance(0)
 
     def advance(self, dt):
-        self.idx += 1; self.stage.render(self.current()); self.schedule_next()
+        self.idx += 1; self.refresh(); self.schedule_next()
 
     def set_base(self, c):
-        self.base = c; self.idx = 0; self.hidden = False; self.emerg = None
+        # A full scene is decomposed into the independent layer systems;
+        # design/playlist remain whole-content modes above the background.
+        if isinstance(c, dict) and c.get("kind") == "scene":
+            self.layers_state.apply_scene(c.get("d") or {}, full=True)
+            self._sync_bg_setting(); self.save_settings()
+            self.base = None
+        else:
+            self.base = c
+        self.idx = 0; self.hidden = False; self.emerg = None
+        self._pl_applied = None
         self.save(); self.refresh()
 
     def save(self):
         tmp = self.store + ".tmp"
         with open(tmp, "w", encoding="utf-8") as f:
-            json.dump({"content": self.base, "seen": list(self.seen)[-50:]}, f, ensure_ascii=False)
+            json.dump({"content": self.base, "layers": self.layers_state.to_dict(),
+                       "seen": list(self.seen)[-50:]}, f, ensure_ascii=False)
         os.replace(tmp, self.store)
 
     def save_projects(self):
@@ -1334,11 +1619,11 @@ class ReceiverApp(App):
         if action == "next":
             b = self.base
             if not (b and b.get("kind") == "playlist"): return False, "لا توجد قائمة تشغيل نشطة"
-            self.idx += 1; self.stage.render(self.current()); self.schedule_next(); return True, "التالي"
+            self.idx += 1; self.refresh(); self.schedule_next(); return True, "التالي"
         if action == "prev":
             b = self.base
             if not (b and b.get("kind") == "playlist"): return False, "لا توجد قائمة تشغيل نشطة"
-            self.idx -= 1; self.stage.render(self.current()); self.schedule_next(); return True, "السابق"
+            self.idx -= 1; self.refresh(); self.schedule_next(); return True, "السابق"
         rows = self.library.search(cmd.get('query', ''), cmd.get('kind'), newest=bool(cmd.get('newest')), limit=30)
         if action == "search":
             if not rows: return False, "لم يتم العثور على ملفات مطابقة"
@@ -1348,10 +1633,8 @@ class ReceiverApp(App):
             item = rows[0]
             media = {"kind": item['kind'], "src": "gallery", "uri": item['uri'],
                      "name": item['name'], "loop": True}
-            scene = {"bg": "#000000"}
-            if item['kind'] == 'audio': scene['audio'] = media
-            else: scene['visual'] = media
-            self.prepare({"kind": "scene", "d": scene}, lambda c: self.set_base(c))
+            d = {"audio": media} if item['kind'] == 'audio' else {"visual": media}
+            self.apply_media_command(d, lambda ok=True, extra=None: None)
             return True, "جاري تشغيل: %s" % (item.get('alias') or item['name'])
         return False, command_help()
 
@@ -1475,6 +1758,8 @@ class ReceiverApp(App):
 
     # ---------- BLE ----------
     def ack(self, mid, ok=True, extra=None, secure=False):
+        if ok and extra and str(extra.get("result", "")).startswith("تم"):
+            self._display_ok = True
         try:
             env = self.sec.ack_envelope(mid, {"ok": ok, **(extra or {})}, secure)
             for p in fragment(env, self.ble.chunkSize()):
@@ -1561,6 +1846,109 @@ class ReceiverApp(App):
             except Exception:
                 import crashguard, traceback; crashguard.record("handle failed:\n" + traceback.format_exc())
 
+    # ---------- 1.0 independent layer commands ----------
+    def apply_background_command(self, d, finish):
+        """Background system only: text/media keep playing untouched."""
+        kind = str(d.get("kind", "none"))
+        if kind == "fit":
+            bg = dict(self.layers_state.background)
+            if bg.get("kind") == "image" and d.get("fit") in ("auto", "cover", "contain", "fill"):
+                bg["fit"] = d["fit"]
+                self.layers_state.set_background(bg)
+                self._sync_bg_setting(); self.save_settings(); self.save()
+                self.stage.render_background(force=True)
+            return finish(True, {"result": "تم تحديث ملاءمة الخلفية"})
+        if kind == "color":
+            col = d.get("color")
+            if not (isinstance(col, str) and len(col) == 7 and col[0] == "#"):
+                return finish(False, {"result": "لون غير صالح"})
+            self.layers_state.set_background({"kind": "color", "color": col})
+        elif kind == "animated":
+            if d.get("animated") not in livekit.ANIMATED_BGS:
+                return finish(False, {"result": "خلفية متحركة غير معروفة"})
+            self.layers_state.set_background({"kind": "animated", "animated": d["animated"],
+                                              "color": d.get("color")})
+        elif kind == "image":
+            m = {"kind": "image", "src": "gallery" if d.get("src") == "gallery" else "upload",
+                 "name": os.path.basename(str(d.get("name", ""))), "uri": str(d.get("uri", ""))}
+            def done(c):
+                nm = c["d"]["visual"].get("name", "")
+                if self.media_path({"name": nm}):
+                    self.layers_state.set_background(
+                        {"kind": "image", "name": nm,
+                         "fit": d.get("fit") if d.get("fit") in ("auto", "cover", "contain", "fill") else "auto"})
+                    self._sync_bg_setting(); self.save_settings(); self.save()
+                    self.stage.render_background(force=True)
+                    finish(True, {"result": "تم تعيين صورة الخلفية"})
+                else:
+                    finish(False, {"result": "صورة الخلفية لم تصل إلى جهاز العرض"})
+            return self.prepare({"kind": "scene", "d": {"visual": m}}, done, guard=True, channel="background",
+                                on_superseded=lambda: finish(True, {"result": "وصلت خلفية أحدث، تم تجاوز هذه الخلفية"}))
+        else:
+            self.layers_state.set_background({"kind": "none"})
+        self._sync_bg_setting(); self.save_settings(); self.save()
+        self.stage.render_background(force=True)
+        return finish(True, {"result": "تم تحديث خلفية المستقبل"})
+
+    def apply_text_command(self, d, finish):
+        """Text system only: replaces text immediately above the fixed
+        Receiver background; media keeps playing."""
+        self.install_fonts(d.get("fonts"))
+        def apply(c):
+            self.layers_state.set_text(c["d"])
+            self.hidden = False; self.emerg = None
+            self.save()
+            self._show_connection_panel(False)
+            self.stage.replace_text(self.layers_state)
+            finish(True, {"result": "تم تحديث النص"})
+        return self.prepare({"kind": "scene", "d": {k: d[k] for k in
+                                ("text", "layers", "countdown_secs", "raffle") if k in d}},
+                            apply, guard=True, channel="text",
+                            on_superseded=lambda: finish(True, {"result": "وصل نص أحدث، تم تجاوز هذا النص"}))
+
+    def apply_media_command(self, d, finish):
+        """Media system only: replaces image/video/audio slots; background
+        and text are untouched, and a failure reports an Arabic reason."""
+        problem = self.media_problem({"kind": "scene", "d": d})
+        if problem:
+            return finish(False, {"result": problem})
+        def apply(c):
+            data = c["d"]
+            self.layers_state.set_media(data)
+            self.hidden = False; self.emerg = None
+            self.save()
+            self._show_connection_panel(False)
+            if "visual" in data:
+                self._stop_video_only()
+                t = self.layers_state.text or {}
+                msgs = [m for m in t.get("msgs", []) if str(m).strip()]
+                self.stage.show_visual(data.get("visual"), msgs, t)
+                if self.layers_state.layers:
+                    # Text layer stays above the new media.
+                    self.stage.replace_text(self.layers_state)
+            if "audio" in data:
+                if self.mh:
+                    try: self.mh.stopAudio()
+                    except Exception: pass
+                if data.get("audio"):
+                    self.play_audio_media(data["audio"], bool(data["audio"].get("loop", True)))
+            finish(True, {"result": "تم تحديث الوسائط", "media_error": self._media_error()})
+        return self.prepare({"kind": "scene", "d": {k: d[k] for k in ("visual", "audio") if k in d}},
+                            apply, guard=True, channel="media",
+                            on_superseded=lambda: finish(True, {"result": "وصلت وسائط أحدث، تم تجاوز هذه الوسائط"}))
+
+    def _stop_video_only(self):
+        if self.mh:
+            try: self.mh.stopVideo(self.act)
+            except Exception: pass
+        if self.box_video and self.zvh is not None:
+            try: self.zvh.stop(self.act, "main")
+            except Exception: pass
+        self.box_video = False
+        if self.ovh is not None:
+            try: self.ovh.clear(self.act)
+            except Exception: pass
+
     def handle(self, m):
         kind, pl = self.sec.route(m)                     # V9: encryption / pairing gate (open mode = unchanged)
         if kind == "drop": return
@@ -1583,7 +1971,9 @@ class ReceiverApp(App):
             import shutil
             try: free = shutil.disk_usage(self.rdir).free
             except Exception: free = 0
-            return finish(True, {"result": self.status_text(), "battery": self.battery(), "free": free})
+            return finish(True, {"result": self.status_text(), "battery": self.battery(), "free": free,
+                                 "ip": self._ip(), "ips": self._ips(), "port": PORT, "token": self.token,
+                                 "media": self._media_status(), "media_error": self._media_error()})
         if t == "unpair":
             if not secure: return finish(False, {"result": "يتطلب اتصالاً مشفراً"})
             finish(True, {"result": "تم إلغاء الاقتران"}); self.sec.unpair(); self.rotate_token(); return
@@ -1610,19 +2000,48 @@ class ReceiverApp(App):
         if t == "command":
             ok, result = self.run_text_command(str(d.get("text", "")))
             return finish(ok, {"result": result})
+        if t in ("set_background", "set_bg"):
+            return self.apply_background_command(d, finish)
+        if t in ("set_text", "layers"):
+            return self.apply_text_command(d, finish)
+        if t == "set_media":
+            return self.apply_media_command(d, finish)
+        if t == "clear_text":
+            self.layers_state.clear_text(); self.save()
+            self.stage.clear_text_widgets()
+            if self.ovh is not None:
+                try: self.ovh.clear(self.act)
+                except Exception: pass
+            return finish(True, {"result": "تمت إزالة النص"})
+        if t == "clear_media":
+            self.layers_state.clear_media(); self.save()
+            self.stop_media(); self.stage.clear_media_widgets()
+            if self.layers_state.layers:
+                self.stage.replace_text(self.layers_state)
+            return finish(True, {"result": "تمت إزالة الوسائط"})
         if t in ("apply_scene", "apply_design", "apply_playlist"):
             kind = {"apply_scene": "scene", "apply_design": "design", "apply_playlist": "playlist"}[t]
             problem = self.media_problem({"kind": kind, "d": d})
             if problem: return finish(False, {"result": problem})
             keep_awake()                           # safe-live: immersive, screen stays on
-            return self.prepare({"kind": kind, "d": d}, lambda c: (self.set_base(c), finish()), guard=True,
+            if kind == "scene" and not d.pop("_full", False):
+                # Partial scene (live cards, quick media, memos): decompose
+                # into layer systems; background moves only if explicit.
+                def apply_partial(c):
+                    self.layers_state.apply_scene(c["d"], full=False)
+                    self._sync_bg_setting(); self.save_settings()
+                    self.base = None; self.hidden = False; self.emerg = None
+                    self.save(); self.refresh(); finish()
+                return self.prepare({"kind": kind, "d": d}, apply_partial, guard=True, channel="scene",
+                                    on_superseded=lambda: finish(True, {"result": "وصل مشهد أحدث، تم تجاوز هذا المشهد"}))
+            return self.prepare({"kind": kind, "d": d}, lambda c: (self.set_base(c), finish()), guard=True, channel="scene",
                                 on_superseded=lambda: finish(True, {"result": "وصل مشهد أحدث، تم تجاوز هذا المشهد"}))
         if t == "zone_set":
             z = Z.valid_zone_command(d)
             if not z: return finish(False, {"result": "أمر المنطقة غير صالح"})
             def zone_ready(c):
                 ok, extra = self.set_zone(c["d"]["zones"][0]); finish(ok, extra)
-            return self.prepare({"kind": "scene", "d": {"zones": [z]}}, zone_ready, guard=True,
+            return self.prepare({"kind": "scene", "d": {"zones": [z]}}, zone_ready, guard=True, channel="zone",
                                 on_superseded=lambda: finish(True, {"result": "وصل مشهد أحدث، تم تجاوز تحديث المنطقة"}))
         if t == "zone_ctl":
             c = Z.valid_zone_control(d)
@@ -1662,45 +2081,6 @@ class ReceiverApp(App):
                 else: st = str(self.mh.control(self.act, act, int(d.get("value", 0) or 0)))
             except Exception as e: return finish(False, {"result": str(e)})
             return finish(True, {"media": st})
-        if t == "set_bg":
-            kind = str(d.get("kind", "none"))
-            if kind == "fit":
-                fb = self.settings.get("fixed_bg")
-                if fb and fb.get("kind") == "image" and d.get("fit") in ("auto", "cover", "contain", "fill"):
-                    fb["fit"] = d["fit"]; self.save_settings(); self.refresh()
-                return finish(True, {"result": "تم تحديث ملاءمة الخلفية"})
-            if kind == "color":
-                col = d.get("color")
-                if not (isinstance(col, str) and len(col) == 7 and col[0] == "#"): return finish(False, {"result": "لون غير صالح"})
-                self.settings["fixed_bg"] = {"kind": "color", "color": col.upper()}
-            elif kind == "image":
-                m = {"kind": "image", "src": "gallery" if d.get("src") == "gallery" else "upload",
-                     "name": os.path.basename(str(d.get("name", ""))), "uri": str(d.get("uri", ""))}
-                def done(c):
-                    nm = c["d"]["visual"].get("name", "")
-                    if self.media_path({"name": nm}):
-                        self.settings["fixed_bg"] = {"kind": "image", "name": nm, "fit": d.get("fit") if d.get("fit") in ("auto", "cover", "contain", "fill") else "auto"}
-                        self.save_settings(); self.refresh()
-                        finish(True, {"result": "تم تعيين صورة الخلفية"})
-                    else:
-                        finish(False, {"result": "صورة الخلفية لم تصل إلى جهاز العرض"})
-                return self.prepare({"kind": "scene", "d": {"visual": m}}, done, guard=True,
-                                    on_superseded=lambda: finish(True, {"result": "وصل مشهد أحدث، تم تجاوز الخلفية"}))
-            else:
-                self.settings.pop("fixed_bg", None)
-            self.save_settings(); self.refresh()
-            return finish(True, {"result": "تم تحديث الخلفية الثابتة"})
-        if t == "layers":
-            b = self.base
-            if not (b and b.get("kind") == "scene") or self.hidden or self.emerg:
-                return finish(False, {"result": "أرسل المشهد أولاً"})
-            layers = d.get("layers") if isinstance(d.get("layers"), list) else []
-            self.install_fonts(d.get("fonts"))
-            def apply(c):
-                b["d"]["layers"] = c["d"]["layers"]; self.save(); self.update_layers(b["d"]["layers"])
-                finish(True, {"result": "تم تحديث النصوص والصور"})
-            return self.prepare({"kind": "scene", "d": {"layers": layers}}, apply, guard=True,
-                                on_superseded=lambda: finish(True, {"result": "وصل مشهد أحدث، تم تجاوز الطبقات"}))
         if t == "paper_ctl":
             pv = getattr(self.stage, "pv", None)
             ok = bool(pv and pv.control(str(d.get("cmd", "")), d.get("val")))
@@ -1727,12 +2107,15 @@ class ReceiverApp(App):
                 self.settings["transition_ms"] = 700
             self.save_settings()
             return finish(True, {"result": "الانتقال: " + mode})
-        if t == "clear": self.base = None; self.hidden = False; self.emerg = None; self.save(); self.refresh()
+        if t == "clear":
+            # Clear text/media/content only: the Receiver background stays.
+            self.base = None; self.layers_state.clear_content()
+            self.hidden = False; self.emerg = None; self.save(); self.refresh()
         elif t == "hide": self.hidden = True; self.refresh()
         elif t == "restore": self.hidden = False; self.emerg = None; self.refresh()
         elif t == "reload": self.refresh()
         elif t in ("next", "prev"):
-            self.idx += 1 if t == "next" else -1; self.stage.render(self.current()); self.schedule_next()
+            self.idx += 1 if t == "next" else -1; self.refresh(); self.schedule_next()
         elif t == "emergency":
             self.emerg = {"kind": "scene", "d": {"bg": d.get("bg", "#B71C1C"), "text": {
                 "msgs": [d.get("text", "")], "color": d.get("color", "#FFFFFF"), "size": d.get("size", 64),

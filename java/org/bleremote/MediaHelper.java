@@ -19,7 +19,10 @@ import android.view.ViewGroup;
 import android.view.WindowManager;
 import android.widget.FrameLayout;
 import android.widget.TextView;
-import android.widget.VideoView;
+import android.view.Surface;
+import android.view.TextureView;
+import android.graphics.Matrix;
+import android.graphics.SurfaceTexture;
 import org.json.JSONArray;
 import org.json.JSONObject;
 import java.io.ByteArrayOutputStream;
@@ -37,6 +40,30 @@ public class MediaHelper {
     static MediaPlayer audio;
     public static String lastMediaError = "";
     static View videoHolder;
+    static TextureView videoTexture;
+    static MediaPlayer videoPlayer;
+    static boolean videoPrepared = false;
+
+    public static String getLastMediaError() { return lastMediaError == null ? "" : lastMediaError; }
+
+    /** Codecs inside a media file, e.g. "video/avc,audio/mp4a-latm" (receiver-side check). */
+    public static String probeCodec(String path) {
+        android.media.MediaExtractor ex = new android.media.MediaExtractor();
+        try {
+            ex.setDataSource(path);
+            StringBuilder sb = new StringBuilder();
+            for (int i = 0; i < ex.getTrackCount(); i++) {
+                String mime = ex.getTrackFormat(i).getString(android.media.MediaFormat.KEY_MIME);
+                if (sb.length() > 0) sb.append(",");
+                sb.append(mime);
+            }
+            return sb.toString();
+        } catch (Throwable e) {
+            return "";
+        } finally {
+            try { ex.release(); } catch (Throwable ignored) {}
+        }
+    }
 
     public static String localIp() {
         // Score interfaces instead of returning the first wlan/ap address:
@@ -55,15 +82,19 @@ public class MediaHelper {
                         || n.startsWith("clat") || n.startsWith("tun") || n.startsWith("ppp")) continue;
                 int score;
                 if (n.contains("p2p")) score = 100;            // Wi-Fi Direct
-                else if (n.startsWith("ap") || n.startsWith("swlan") || n.contains("softap")) score = 80; // hotspot host
+                else if (n.startsWith("ap") || n.startsWith("swlan") || n.contains("softap")) score = 80; // hotspot host (ap0/swlan0/ap_br_wlan0...)
                 else if (n.startsWith("wlan")) score = 60;     // joined Wi-Fi / hotspot client
-                else if (n.startsWith("eth")) score = 40;
+                else if (n.startsWith("eth") || n.startsWith("rndis") || n.startsWith("br")) score = 40; // ethernet / USB tether / bridge
                 else score = 10;
                 for (InetAddress a : Collections.list(ni.getInetAddresses())) {
-                    if (a instanceof Inet4Address && !a.isLoopbackAddress()) {
+                    if (a instanceof Inet4Address && !a.isLoopbackAddress() && !a.isLinkLocalAddress()) {
                         String ip = a.getHostAddress();
-                        int s = score + (ip != null && ip.startsWith("192.168.49.") ? 5 : 0);
-                        all.add(s + "=" + ip);
+                        if (ip == null || ip.startsWith("169.254.") || ip.equals("0.0.0.0")) continue;
+                        int s = score + (ip.startsWith("192.168.49.") ? 5 : 0);
+                        // Zero-padded: localIps() sorts these strings, and
+                        // unpadded "80=..." sorts above "100=...", which put
+                        // the hotspot address ahead of Wi-Fi Direct.
+                        all.add(String.format("%03d=%s", s, ip));
                         if (s > bestScore) { bestScore = s; best = ip; }
                     }
                 }
@@ -199,6 +230,7 @@ public class MediaHelper {
         });
         mp.setOnErrorListener(new MediaPlayer.OnErrorListener() {
             public boolean onError(MediaPlayer m, int what, int extra) {
+                lastMediaError = "audio " + what + "/" + extra;
                 if (audio == m) stopAudio();
                 else { try { m.release(); } catch (Throwable t) { } }
                 return true;
@@ -241,16 +273,68 @@ public class MediaHelper {
         }
     }
 
-    public static void playVideo(final Activity a, final String path, final boolean loop,
-                                 final String text, final int color, final int sizeSp) {
+    /** Fit the video inside the TextureView keeping aspect (letterbox). */
+    static void fitTexture(TextureView tv, int vw, int vh) {
+        try {
+            int w = tv.getWidth(), h = tv.getHeight();
+            if (w <= 0 || h <= 0 || vw <= 0 || vh <= 0) return;
+            float scale = Math.min((float) w / vw, (float) h / vh);
+            Matrix m = new Matrix();
+            m.setScale(scale * vw / w, scale * vh / h, w / 2f, h / 2f);
+            tv.setTransform(m);
+        } catch (Throwable ignored) {}
+    }
+
+    static void startPlayer(final Activity a, final TextureView tv, SurfaceTexture st,
+                            final String path, final String uri, final boolean loop) {
+        if (videoTexture == tv && videoPlayer != null) return;  // listener + isAvailable double-fire
+        try {
+            final MediaPlayer mp = new MediaPlayer();
+            videoPlayer = mp; videoPrepared = false;
+            mp.setSurface(new Surface(st));
+            if (uri != null && uri.length() > 0) mp.setDataSource(a, Uri.parse(uri));
+            else mp.setDataSource(path);
+            mp.setLooping(loop);
+            mp.setOnPreparedListener(new MediaPlayer.OnPreparedListener() {
+                public void onPrepared(MediaPlayer m) {
+                    lastMediaError = ""; videoPrepared = true;
+                    fitTexture(tv, m.getVideoWidth(), m.getVideoHeight());
+                    try { m.start(); } catch (Throwable e) { lastMediaError = "video start: " + e; }
+                }
+            });
+            mp.setOnVideoSizeChangedListener(new MediaPlayer.OnVideoSizeChangedListener() {
+                public void onVideoSizeChanged(MediaPlayer m, int w, int h) { fitTexture(tv, w, h); }
+            });
+            mp.setOnErrorListener(new MediaPlayer.OnErrorListener() {
+                public boolean onError(MediaPlayer m, int what, int extra) {
+                    lastMediaError = "video " + what + "/" + extra;
+                    removeVideo();
+                    return true;
+                }
+            });
+            mp.prepareAsync();
+        } catch (Throwable e) {
+            lastMediaError = "video setup: " + e;
+            removeVideo();
+        }
+    }
+
+    static void playVideoInternal(final Activity a, final String path, final String uri,
+                                  final boolean loop, final String text,
+                                  final int color, final int sizeSp) {
         a.runOnUiThread(new Runnable() {
             public void run() {
                 removeVideo();
+                lastMediaError = "";
                 FrameLayout f = new FrameLayout(a);
                 f.setBackgroundColor(0xFF000000);
-                final VideoView v = new VideoView(a);
-                v.setZOrderMediaOverlay(true);
-                f.addView(v, new FrameLayout.LayoutParams(-1, -1, Gravity.CENTER));
+                // TextureView, not a surface-view player: it fights
+                // Kivy's SDL surface for z-order and on some phones the video
+                // simply never appears (black screen, no error). A
+                // TextureView composites inside the normal view hierarchy,
+                // above Kivy and below the text overlay, on every OEM.
+                final TextureView tv = new TextureView(a);
+                f.addView(tv, new FrameLayout.LayoutParams(-1, -1, Gravity.CENTER));
                 if (text != null && text.length() > 0) {
                     TextView t = new TextView(a);
                     t.setText(text);
@@ -263,52 +347,47 @@ public class MediaHelper {
                 }
                 a.addContentView(f, new ViewGroup.LayoutParams(-1, -1));
                 videoHolder = f;
-                v.setOnErrorListener(new MediaPlayer.OnErrorListener() {
-                    public boolean onError(MediaPlayer mp, int what, int extra) { lastMediaError = "video " + what + "/" + extra; removeVideo(); return true; }
+                videoTexture = tv;
+                tv.setSurfaceTextureListener(new TextureView.SurfaceTextureListener() {
+                    public void onSurfaceTextureAvailable(SurfaceTexture st, int w, int h) {
+                        startPlayer(a, tv, st, path, uri, loop);
+                    }
+                    public void onSurfaceTextureSizeChanged(SurfaceTexture st, int w, int h) {
+                        if (videoPlayer != null) fitTexture(tv, videoPlayer.getVideoWidth(), videoPlayer.getVideoHeight());
+                    }
+                    public boolean onSurfaceTextureDestroyed(SurfaceTexture st) {
+                        if (videoPlayer != null) {
+                            try { videoPlayer.release(); } catch (Throwable ignored) {}
+                            videoPlayer = null; videoPrepared = false;
+                        }
+                        return true;
+                    }
+                    public void onSurfaceTextureUpdated(SurfaceTexture st) {}
                 });
-                v.setVideoPath(path);
-                v.setOnPreparedListener(new MediaPlayer.OnPreparedListener() {
-                    public void onPrepared(MediaPlayer mp) { lastMediaError = ""; mp.setLooping(loop); v.start(); }
-                });
+                if (tv.isAvailable()) startPlayer(a, tv, tv.getSurfaceTexture(), path, uri, loop);
             }
         });
+    }
+
+    public static void playVideo(final Activity a, final String path, final boolean loop,
+                                 final String text, final int color, final int sizeSp) {
+        playVideoInternal(a, path, null, loop, text, color, sizeSp);
     }
 
     /** Display video directly from a MediaStore/content URI without copying it. */
     public static void playVideoUri(final Activity a, final String uri, final boolean loop,
                                     final String text, final int color, final int sizeSp) {
-        a.runOnUiThread(new Runnable() {
-            public void run() {
-                removeVideo();
-                FrameLayout f = new FrameLayout(a);
-                f.setBackgroundColor(0xFF000000);
-                final VideoView v = new VideoView(a);
-                v.setZOrderMediaOverlay(true);
-                f.addView(v, new FrameLayout.LayoutParams(-1, -1, Gravity.CENTER));
-                if (text != null && text.length() > 0) {
-                    TextView t = new TextView(a);
-                    t.setText(text);
-                    t.setTextColor(color);
-                    t.setTextSize(sizeSp);
-                    t.setGravity(Gravity.CENTER);
-                    t.setPadding(24, 24, 24, 24);
-                    t.setBackgroundColor(0x66000000);
-                    f.addView(t, new FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM));
-                }
-                a.addContentView(f, new ViewGroup.LayoutParams(-1, -1));
-                videoHolder = f;
-                v.setOnErrorListener(new MediaPlayer.OnErrorListener() {
-                    public boolean onError(MediaPlayer mp, int what, int extra) { lastMediaError = "video " + what + "/" + extra; removeVideo(); return true; }
-                });
-                v.setVideoURI(Uri.parse(uri));
-                v.setOnPreparedListener(new MediaPlayer.OnPreparedListener() {
-                    public void onPrepared(MediaPlayer mp) { lastMediaError = ""; mp.setLooping(loop); v.start(); }
-                });
-            }
-        });
+        playVideoInternal(a, null, uri, loop, text, color, sizeSp);
     }
 
     static void removeVideo() {
+        if (videoPlayer != null) {
+            try { videoPlayer.stop(); } catch (Throwable ignored) {}
+            try { videoPlayer.release(); } catch (Throwable ignored) {}
+            videoPlayer = null;
+        }
+        videoPrepared = false;
+        videoTexture = null;
         if (videoHolder != null) {
             ViewGroup p = (ViewGroup) videoHolder.getParent();
             if (p != null) p.removeView(videoHolder);
@@ -318,14 +397,6 @@ public class MediaHelper {
 
     public static void stopVideo(final Activity a) {
         a.runOnUiThread(new Runnable() { public void run() { removeVideo(); } });
-    }
-
-    static VideoView currentVideo() {
-        if (videoHolder instanceof ViewGroup) {
-            View c = ((ViewGroup) videoHolder).getChildAt(0);
-            if (c instanceof VideoView) return (VideoView) c;
-        }
-        return null;
     }
 
     /** Remote playback control. Actions: toggle, pause, resume, seek (arg = delta in ms), volume (arg = 0..100). */
@@ -339,8 +410,8 @@ public class MediaHelper {
                 a.runOnUiThread(new Runnable() {
                     public void run() {
                         try {
-                            VideoView v = currentVideo();
-                            if (v != null) {
+                            MediaPlayer v = videoPlayer;
+                            if (v != null && videoPrepared) {
                                 if ("pause".equals(action)) v.pause();
                                 else if ("resume".equals(action)) v.start();
                                 else if ("toggle".equals(action)) { if (v.isPlaying()) v.pause(); else v.start(); }
@@ -363,8 +434,10 @@ public class MediaHelper {
     public static String status(Context ctx) {
         JSONObject o = new JSONObject();
         try {
-            VideoView v = currentVideo();
-            if (v != null) { o.put("kind", "video"); o.put("playing", v.isPlaying()); o.put("pos", v.getCurrentPosition()); o.put("dur", v.getDuration()); }
+            MediaPlayer v = videoPlayer;
+            if (v != null) { o.put("kind", "video"); o.put("playing", videoPrepared && v.isPlaying());
+                o.put("pos", videoPrepared ? v.getCurrentPosition() : 0);
+                o.put("dur", videoPrepared ? v.getDuration() : 0); }
             else if (audio != null) { o.put("kind", "audio"); o.put("playing", audio.isPlaying()); o.put("pos", audio.getCurrentPosition()); o.put("dur", audio.getDuration()); }
             else o.put("kind", "none");
             AudioManager am = (AudioManager) ctx.getSystemService(Context.AUDIO_SERVICE);

@@ -127,20 +127,23 @@ def start(port, token, media_dir, list_fn, thumb_fn, py_dir=None):
 
         def py_endpoint(self, path, q):
             import pyfiles as PF
-            if not py_dir: return self.reply(404, {"error": "python projects disabled"})
-            if path == "/pylist": return self.reply(200, {"projects": PF.list_projects(py_dir)})
+            # pd may be a callable so the Receiver's allow-python
+            # switch takes effect live, without restarting the server.
+            pd = py_dir() if callable(py_dir) else py_dir
+            if not pd: return self.reply(404, {"error": "python projects disabled"})
+            if path == "/pylist": return self.reply(200, {"projects": PF.list_projects(pd)})
             proj = PF.safe_proj(q.get("proj"))
             if not proj: return self.reply(400, {"error": "invalid project"})
             if path == "/pyclear":
-                d = PF.proj_dir(py_dir, proj)
+                d = PF.proj_dir(pd, proj)
                 if d and os.path.isdir(d): shutil.rmtree(d)
                 return self.reply(200, {"ok": True})
             n = int(self.headers.get("Content-Length", 0))
             cap = PF.MAX_ZIP if path == "/pyzip" else PF.MAX_FILE
             if n <= 0 or n > cap: return self.reply(413, {"error": "size"})
             digest = (q.get("sha256") or "").lower()
-            os.makedirs(py_dir, exist_ok=True)
-            tmp = os.path.join(py_dir, ".up_%d_%d.tmp" % (os.getpid(), threading.get_ident()))
+            os.makedirs(pd, exist_ok=True)
+            tmp = os.path.join(pd, ".up_%d_%d.tmp" % (os.getpid(), threading.get_ident()))
             try:
                 left = n
                 with open(tmp, "wb") as f:
@@ -150,8 +153,8 @@ def start(port, token, media_dir, list_fn, thumb_fn, py_dir=None):
                         f.write(b); left -= len(b)
                 if left > 0: return self.reply(400, {"error": "incomplete"})
                 if digest and PF.sha256_file(tmp) != digest: return self.reply(422, {"error": "sha256"})
-                if path == "/pyzip": ok, msg = PF.extract_zip(py_dir, proj, tmp)
-                else: ok, msg = PF.save_file(py_dir, proj, q.get("rel", ""), tmp)
+                if path == "/pyzip": ok, msg = PF.extract_zip(pd, proj, tmp)
+                else: ok, msg = PF.save_file(pd, proj, q.get("rel", ""), tmp)
                 return self.reply(200 if ok else 400, {"ok": ok, "result": msg, "project": proj})
             finally:
                 try: os.remove(tmp)

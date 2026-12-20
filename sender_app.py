@@ -29,6 +29,8 @@ import secure_flow as SF
 from layers_view import LayersView, EMOJI_RE, EMOJI_FONT
 import mediaplan
 import livekit
+import linkstate as LS
+import steps as ST
 import workspace_model as WM
 import zones as ZN
 
@@ -57,10 +59,10 @@ MODES = {"ثابت": "static", "شريط أخبار أفقي": "ticker_h", "شر
          "تلوين تلقائي (قوس قزح)": "color_cycle"}
 TDIRS = {"حركة من اليمين لليسار": "r2l", "حركة من اليسار لليمين": "l2r"}
 KINDS = {"image": "صورة", "video": "فيديو", "audio": "صوت"}
-TYPES = {"idea": "الفكرة", "character": "الشخصية", "run_py": "تنفيذ بايثون", "py_stop": "إيقاف بايثون", "py_input": "إدخال بايثون", "set_bg": "خلفية المستقبل الثابتة", "layers": "تحديث النصوص والصور", "layer": "التحكم بطبقة", "apply_scene": "عرض مشهد", "apply_design": "عرض تصميم", "apply_playlist": "قائمة تشغيل", "clear": "مسح الشاشة",
+TYPES = {"idea": "الفكرة", "character": "الشخصية", "run_py": "تنفيذ بايثون", "py_stop": "إيقاف بايثون", "py_input": "إدخال بايثون", "set_bg": "خلفية المستقبل", "set_background": "خلفية المستقبل", "set_text": "تحديث النص", "set_media": "تحديث الوسائط", "clear_text": "إزالة النص", "clear_media": "إزالة الوسائط", "layers": "تحديث النصوص والصور", "layer": "التحكم بطبقة", "apply_scene": "عرض مشهد", "apply_design": "عرض تصميم", "apply_playlist": "قائمة تشغيل", "clear": "مسح الشاشة",
          "hide": "إخفاء", "restore": "استعادة العرض", "ping": "اختبار اتصال", "reload": "إعادة تحميل",
          "next": "التالي", "prev": "السابق", "emergency": "رسالة طوارئ", "emergency_off": "إيقاف الطوارئ",
-         "hello": "اتصال", "pair_begin": "اقتران", "pair_confirm": "تأكيد الاقتران", "status": "حالة جهاز العرض", "unpair": "إلغاء الاقتران", "brightness": "السطوع", "media": "تحكم بالتشغيل", "transition": "انتقال المشاهد", "store_project": "تجهيز مشروع", "play_project": "تشغيل مشروع", "command": "أمر نصي للمستقبل"}
+         "hello": "اتصال", "pair_begin": "اقتران", "pair_confirm": "تأكيد الاقتران", "status": "حالة جهاز العرض", "unpair": "إلغاء الاقتران", "brightness": "السطوع", "media": "تحكم بالتشغيل", "transition": "انتقال المشاهد", "store_project": "تجهيز مشروع", "play_project": "تشغيل مشروع", "command": "أمر نصي للمستقبل", "zone_set": "تحديث منطقة", "zone_ctl": "التحكم بمنطقة", "paper_ctl": "التحكم بالورقة"}
 TRANS = {"بدون": "none", "تلاشي": "fade", "انزلاق لليسار": "slide_left",
          "انزلاق لليمين": "slide_right", "انزلاق للأعلى": "slide_up",
          "انزلاق للأسفل": "slide_down", "تكبير": "zoom"}
@@ -588,15 +590,18 @@ class MediaPage(Page):
             y = {"top": 0.78, "center": 0.4, "bottom": 0.06}[pos[0]]
             layer = {"id": "main", "kind": "text", "text": txt, "x": 0.04, "y": y, "w": 0.92, "h": 0.18, "size": size[0],
                      "color": "#FFFFFF", "bg": "#000000", "bg_opacity": 0.55, "align": "center", "anim_in": "fade"}
-            sc = {"bg": "#000000", "visual": {"kind": it["kind"], "src": "local", "path": it["path"], "name": it["name"]},
-                  "layers": S.normalize_scene({"layers": [layer]})["layers"]}
-            p[0].dismiss(); self.app.send_scene(sc, "إرسال «%s» مع النص إلى جهاز العرض؟" % it["name"])
+            layers = S.normalize_scene({"layers": [layer]})["layers"]
+            item = {"kind": it["kind"], "src": "local", "path": it["path"], "name": it["name"]}
+            p[0].dismiss()
+            confirm("إرسال «%s» مع النص إلى جهاز العرض؟" % it["name"],
+                    lambda: self.app.send_media_item(
+                        item, after=lambda: self.app.send_text_layers(layers)))
         r.add_widget(B("إرسال", go, GREEN)); r.add_widget(B("إلغاء", lambda: p[0].dismiss(), RED)); box.add_widget(r)
         p[0] = popup("إرسال مع نص", box, (0.94, 0.8))
     def send(self, it):
-        k = "audio" if it["kind"] == "audio" else "visual"
-        sc = {"bg": "#000000", k: {"kind": it["kind"], "src": "local", "path": it["path"], "name": it["name"]}}
-        self.app.send_scene(sc, "إرسال «%s» إلى جهاز العرض؟" % it["name"])
+        item = {"kind": it["kind"], "src": "local", "path": it["path"], "name": it["name"]}
+        confirm("إرسال «%s» إلى جهاز العرض؟" % it["name"],
+                lambda: self.app.send_media_item(item))
 
 # ---------- Screen Designer ----------
 def el_font_path(name):
@@ -1522,8 +1527,12 @@ class Remote(Page):
 class Devices(Page):
     def __init__(self, app):
         super().__init__(app, "devices", "إدارة الأجهزة")
-        self.info = L("", 60)
+        self.info = L("", 112)
         self.body.add_widget(self.info)
+        self.stepsv = L("", 190, halign="right", valign="top", font_size="16sp")
+        self.body.add_widget(self.stepsv)
+        self.body.add_widget(B("فتح إعدادات الواي فاي (اختر نقطة المستقبل واتصل)", app.open_wifi_settings, GREEN))
+        self.body.add_widget(B("الاتصال بنقطة المستقبل من داخل التطبيق", app.join_hotspot_dialog, BLUE))
         self.body.add_widget(B("بحث واتصال", self.search, BLUE)); self.body.add_widget(B("قطع الاتصال", app.disconnect, GREY))
         self.auto = B("", app.toggle_auto, GREY); self.body.add_widget(self.auto)
         self.body.add_widget(B("اقتران آمن (تشفير)", app.start_pairing, BLUE)); self.body.add_widget(B("إلغاء الاقتران", app.unpair, GREY))
@@ -1562,13 +1571,20 @@ class Devices(Page):
             self._status_event = None
 
     def refresh(self):
-        wifi = ("واي فاي جهاز العرض: " + self.app.rinfo["ip"]) if self.app.rinfo else "واي فاي: غير معروف بعد"
-        link = "مشفّر ✔" if self.app.sec.sess else "غير مقترن — يلزم الاقتران قبل إرسال المحتوى"
-        age = ("  |  آخر رد: منذ %d ث" % int(time.time() - self.app.last_ack)) if self.app.last_ack else ""
-        self.info.text = T("الحالة: " + self.app.status_text() + "  |  الاقتران: " + link + age + "\n" + wifi)
+        app = self.app
+        link = {"paired": "مشفّر ✔", "open": "غير مقترن — اضغط «اقتران آمن» بالأسفل",
+                "foreign": "جهاز العرض مقترن بمرسل آخر"}.get(app.link_state,
+                "مشفّر ✔" if app.sec.sess else "جارٍ التحقق…")
+        age = ("آخر رد من جهاز العرض: منذ %d ث" % int(time.time() - app.last_ack)) if app.last_ack else ""
+        wifi = LS.wifi_status_text(app.link_state, app.rinfo, app.wifi_probe_ok,
+                                   (time.time() - app.rinfo_t) if app.rinfo_t else None)
+        self.info.text = T("الحالة: " + app.status_text() + "\nالاقتران: " + link
+                           + ("\n" + age if age else "") + "\n" + wifi
+                           + "\n" + app.wifi_state_text())
+        self.stepsv.text = T(ST.format_steps(ST.sender_steps(app.step_facts())))
         self.auto.text = T("اتصال تلقائي عند الفتح: " + ("تشغيل" if self.app.store.d["settings"].get("auto_connect") else "إيقاف"))
         self.vol.text = T("أزرار الصوت للتنقل بين المشاهد: " + ("تشغيل" if self.app.store.d["settings"].get("volume_nav", True) else "إيقاف"))
-        self.logv.text = "\n".join(T(x["t"][11:] + " " + x["m"]) for x in self.app.store.d["log"][-40:][::-1])
+        self.logv.text = "\n".join(T(x["t"][11:] + " " + x["m"]) for x in self.app.store.d["log"][-25:][::-1])
 
 class Fonts(Page):
     def __init__(self, app):
@@ -1832,8 +1848,8 @@ class FileManager(Page):
         self.lst = scroll_grid(self.body)
         self.body.add_widget(B("تحديث القائمة", self.refresh, BLUE))
     def refresh(self):
-        if not self.app.rinfo:
-            self.info.text = T("اتصل بجهاز العرض أولاً (وعلى نفس شبكة الواي فاي)"); return
+        if self.app.media_block():
+            self.info.text = T(self.app.media_block()); return
         def run():
             try: st, d = self.app.rcall("GET", "/files")
             except Exception as e:
@@ -1941,8 +1957,8 @@ class ReceiverBrowser(Page):
     def set_kind(self, v):
         self.kind = next((m for k, m in self.kinds.items() if T(k) == v), "image"); self.show()
     def load(self):
-        if not self.app.rinfo:
-            self.cnt.text = T("اتصل بجهاز العرض أولاً (وعلى نفس شبكة الواي فاي)"); return
+        if self.app.media_block():
+            self.cnt.text = T(self.app.media_block()); return
         def run():
             try: st, d = self.app.rcall("GET", "/list"); items = d if isinstance(d, list) else []
             except Exception as e:
@@ -1969,6 +1985,7 @@ class ReceiverBrowser(Page):
         self.cnt.text = T("المحدد: %d" % len(self.sel))
     def play_one(self, it):
         sc = mediaplan.scene_for(it, self.repeat, self.cover)
+        sc = dict(sc); sc["_full"] = True
         confirm("عرض «%s» على جهاز العرض؟" % it.get("name", ""), lambda: self.app.send("apply_scene", sc))
     def chosen(self): return [i for i in self.items if i["uri"] in self.sel]
     def play_selected(self):
@@ -2860,7 +2877,11 @@ class Workspace(Screen):
         for n, f in (("تلقائي يملأ الشاشة", "auto"), ("تغطية الشاشة", "cover"), ("الصورة كاملة", "contain"), ("تمديد", "fill")):
             row.add_widget(B(n, lambda f=f, n=n: (a.store.d["settings"].__setitem__("bg_fit", f), a.set_receiver_bg({"kind": "fit", "fit": f}), a.toast(n)), BLUE, 44))
         box.add_widget(row)
-        box.add_widget(B("إزالة الخلفية الثابتة", lambda: a.set_receiver_bg({"kind": "none"}), GREY))
+        anim_row = BoxLayout(size_hint_y=None, height=dp(48), spacing=dp(4))
+        for key, label in (("sea", "خلفية بحر"), ("rain", "خلفية مطر ليلي"), ("road", "خلفية طريق وقمر")):
+            anim_row.add_widget(B(label, lambda k=key: a.set_receiver_bg({"kind": "animated", "animated": k}), BLUE, 48))
+        box.add_widget(anim_row)
+        box.add_widget(B("إزالة خلفية المستقبل", lambda: a.set_receiver_bg({"kind": "none"}), GREY))
     def s_project_new(self, box): box.add_widget(B("مشهد جديد", lambda: confirm("بدء مشهد جديد؟ ستفقد التعديلات غير المحفوظة.", lambda: (self.new_scene(), self.refresh(), self.reopen())), GREY))
     def s_project_templates(self, box): box.add_widget(B("القوالب الجاهزة", lambda: self.app.go("tplv8"), GREY))
     def s_project_projects(self, box): box.add_widget(B("المشاريع", lambda: self.app.go("projects"), GREY))
@@ -2955,7 +2976,7 @@ class Workspace(Screen):
         a = self.app
         if not a.is_ready(): return a.toast("غير متصل بجهاز العرض")
         a.toast("جاري التجهيز...")
-        a.resolve_scenes([self.payload()], lambda r: (a.send("layers", {"layers": r[0].get("layers", []), "fonts": r[0].get("fonts", {})}), self.after_send()), a.toast)
+        a.resolve_scenes([self.payload()], lambda r: (a.send("set_text", {"layers": r[0].get("layers", []), "fonts": r[0].get("fonts", {})}), self.after_send()), a.toast)
     def s_text_sendonly(self, box):
         box.add_widget(B("إرسال النصوص والصور فقط (دون إعادة الفيديو)", self.send_layers_only, GREEN))
     def run_action(self, key):
@@ -3408,7 +3429,9 @@ class LivePage(Page):
         if not text: return self.app.toast("اكتب الخاطرة أولاً")
         bg = {"بحر": "sea", "مطر ليلي": "rain", "طريق وقمر": "road"}.get(
             next((k for k in ("بحر", "مطر ليلي", "طريق وقمر") if T(k) == self.bg_choice.text), ""))
-        self.send_live(livekit.scene_from_text(text, bg))
+        sc = livekit.scene_from_text(text, bg)
+        sc["bg_explicit"] = True     # chosen animated background -> background system
+        self.send_live(sc)
 
     def send_quiz(self):
         if not self.q_text.text.strip(): return self.app.toast("اكتب السؤال أولاً")
@@ -3541,6 +3564,8 @@ class SenderApp(App):
         self.mdir = os.path.join(self.user_data_dir, "media"); os.makedirs(self.mdir, exist_ok=True)
         self._font_up = {}; self.fonts = {}; self.scan_fonts()
         self.screen_ratio = None; self.ble = None; self.act = None; self.mh = None; self.rinfo = None; self.said_hello = False; self.loc_ok = None; self._wifi_t = 0.0
+        self.link_state = "unknown"; self.rinfo_t = 0.0; self.wifi_probe_ok = None; self._pending_media = None
+        self.last_display_ok = False; self._wh = None
         self.sec = SF.SenderSecurity(os.path.join(self.user_data_dir, "secure.json")); self.waiters = {}
         self.want = False; self.rc_next = 0.0; self.rc_wait = 2.0; self._st = None; self._st_t = time.time()
         self.level = 1.0; self.pad_hidden = False; self.media_state = {}
@@ -3762,12 +3787,119 @@ class SenderApp(App):
                 from android.permissions import check_permission
                 self.loc_ok = bool(check_permission(LOCATION))
             except Exception: pass
+        # Back from Wi-Fi settings: re-detect network/IPs, refresh the
+        # Receiver address (fresh hello) and re-verify reachability --
+        # no need to press repair.
+        try:
+            self.wifi_bind(force=True)
+            self.said_hello = False; self._hello_t = 0
+            if self.is_ready() and self.rinfo and self.rinfo.get("wifi"):
+                threading.Thread(target=self._probe_wifi, daemon=True).start()
+        except Exception:
+            pass
         return True
     def ble_state(self):
         try: st = str(self.ble.getState()) if self.ble else "idle"
         except Exception: return "error"
         if self.loc_ok is False and st in ("idle", "scanning", "scan_failed"): return "perm_denied"   # Android 10 scans silently return nothing
         return st
+    def wifi_helper(self):
+        if self._wh is None:
+            try:
+                from jnius import autoclass
+                self._wh = autoclass("org.bleremote.WifiHelper")
+            except Exception:
+                self._wh = False
+        return self._wh or None
+
+    def wifi_info(self):
+        """Verified own Wi-Fi state: dict(enabled, ssid, ip, hotspot)."""
+        out = {"enabled": None, "ssid": "", "ip": "", "hotspot": None}
+        wh = self.wifi_helper()
+        if wh and self.act:
+            try:
+                parts = str(wh.wifiInfo(self.act)).split("|")
+                while len(parts) < 4: parts.append("")
+                out["enabled"] = {"1": True, "0": False}.get(parts[0])
+                out["ssid"] = parts[1]; out["ip"] = parts[2]
+                out["hotspot"] = {"1": True, "0": False}.get(parts[3])
+            except Exception:
+                pass
+        if not out["ip"] and self.mh:
+            try:
+                ips = [x for x in str(self.mh.localIps()).split(",") if x.strip()]
+                if ips: out["ip"] = ips[0]
+            except Exception:
+                pass
+        return out
+
+    def wifi_state_text(self):
+        w = self.wifi_info()
+        if w["ssid"]:
+            return "شبكة هذا الهاتف: %s  |  عنوانه: %s" % (w["ssid"], w["ip"] or "جارٍ الحصول عليه")
+        if w["ip"]:
+            return "هذا الهاتف على شبكة محلية — عنوانه: " + w["ip"]
+        if w["enabled"] is False:
+            return "الواي فاي مغلق في هذا الهاتف — افتح إعدادات الواي فاي وفعّله"
+        return "هذا الهاتف غير متصل بشبكة واي فاي بعد"
+
+    def step_facts(self):
+        w = self.wifi_info()
+        return {"wifi_on_network": bool(w["ip"] or w["ssid"]
+                                        or self.wifi_probe_ok is True),
+                "ble_ready": self.is_ready(),
+                "paired": self.link_state == "paired" or bool(self.sec.sess),
+                "probe_ok": self.wifi_probe_ok,
+                "display_ok": self.last_display_ok,
+                "link_state": self.link_state}
+
+    def open_wifi_settings(self):
+        """Open system Wi-Fi list; «تم» comes only after re-detection
+        on return (on_resume), never from pressing this button."""
+        wh = self.wifi_helper()
+        ok = False
+        if wh and self.act:
+            try: ok = bool(wh.openWifiSettings(self.act))
+            except Exception: ok = False
+        self.toast("اختر نقطة اتصال هاتف المستقبل واتصل بها، ثم ارجع للتطبيق — سأتحقق تلقائياً"
+                   if ok else "تعذر فتح إعدادات الواي فاي — افتحها يدوياً من إعدادات الهاتف")
+
+    def join_hotspot_dialog(self):
+        box = BoxLayout(orientation="vertical", spacing=dp(8), padding=dp(8))
+        box.add_widget(L("اكتب اسم نقطة اتصال هاتف المستقبل وكلمتها، وسيطلب أندرويد موافقتك بضغطة واحدة. لا يمكن الاتصال دون موافقتك.", 84))
+        name = TI(hint="اسم نقطة الاتصال"); pw = TI(hint="كلمة المرور (إن وجدت)")
+        box.add_widget(name); box.add_widget(pw)
+        p = [None]
+        def go():
+            wh = self.wifi_helper()
+            res = ""
+            if wh and self.act:
+                try: res = str(wh.requestJoin(self.act, name.text.strip(), pw.text))
+                except Exception: res = "error"
+            p[0].dismiss()
+            if res == "waiting":
+                self.toast("وافق على طلب الاتصال في نافذة أندرويد، وسأتحقق بعدها تلقائياً")
+                Clock.schedule_once(lambda dt: self._after_join(), 6)
+            elif res == "old_android":
+                self.toast("أندرويد هذا الهاتف قديم لهذه الطريقة — استخدم «فتح إعدادات الواي فاي»")
+            else:
+                self.toast("لم يتم: تعذر بدء طلب الاتصال — استخدم «فتح إعدادات الواي فاي»")
+        box.add_widget(B("طلب الاتصال", go, GREEN))
+        box.add_widget(B("إلغاء", lambda: p[0].dismiss(), RED))
+        p[0] = popup("الاتصال بنقطة المستقبل", box, (0.92, 0.62))
+
+    def _after_join(self):
+        wh = self.wifi_helper()
+        st = ""
+        if wh:
+            try: st = str(wh.joinStatus())
+            except Exception: pass
+        self.wifi_bind(force=True); self.said_hello = False
+        if st == "ok":
+            self.toast("تم ✔: اتصل هذا الهاتف بنقطة المستقبل — جارٍ التحقق من الوصول للمستقبل")
+        elif st == "failed":
+            self.toast("لم يتم الاتصال بنقطة المستقبل — تأكد من الاسم وكلمة المرور أو استخدم إعدادات الواي فاي")
+
     def wifi_bind(self, force=False):
         """Android may send local-network traffic over mobile data when the Wi-Fi has no internet; pin this app to the Wi-Fi."""
         now = time.time()
@@ -3920,35 +4052,65 @@ class SenderApp(App):
         self.want = False
         self.pending.clear(); self.waiters.clear(); self.pend_t.clear()
         self.rinfo = None; self.said_hello = False; self.msg = ""
+        self.link_state = "unknown"; self.rinfo_t = 0.0; self.wifi_probe_ok = None
         if self.ble:
             try: self.ble.close()
             except Exception as e: print("close:", e)
     def toggle_auto(self):
         s = self.store.d["settings"]; s["auto_connect"] = not s.get("auto_connect"); self.store.save()
         self.toast("الاتصال التلقائي: " + ("تشغيل" if s["auto_connect"] else "إيقاف"))
+    def _probe_wifi(self):
+        try: self.wifi_probe_ok = bool(self.resolve_ip())
+        except Exception: self.wifi_probe_ok = False
+
+    def own_ips(self):
+        try: return [x for x in str(self.mh.localIps()).split(",") if x] if self.mh else []
+        except Exception: return []
+
+    def media_block(self):
+        return LS.media_block_reason(self.link_state, self.rinfo, self.is_ready())
+
     def resolve_ip(self):
-        """Hotspot and Wi-Fi Direct together: probe every candidate address
-        and keep the one that actually answers."""
+        """Probe every candidate (advertised + gateway fallbacks) and keep
+        the one that actually answers. Probing is unauthenticated, so the
+        upload token is never sent to a guessed address."""
         r = self.rinfo
         if not r:
-            return
-        ips = r.get("ips") or [r.get("ip", "")]
-        if len(ips) > 1:
-            self.wifi_bind(force=True)
-            chosen = transfer.choose_reachable_ip(ips, r["port"], r["token"])
-            if chosen:
-                r["ip"] = chosen
+            return ""
+        candidates = LS.candidate_ips(r.get("ips") or [r.get("ip", "")], self.own_ips())
+        self.wifi_bind(force=True)
+        chosen = transfer.choose_reachable_ip(candidates, r["port"], r.get("token", ""))
+        self.wifi_probe_ok = bool(chosen)
+        if chosen:
+            r["ip"] = chosen
+            if chosen not in (r.get("ips") or []):
+                r["ips"] = [chosen] + list(r.get("ips") or [])
+                r["wifi"] = True
+        return chosen
 
     def rcall(self, method, path):
         r = self.rinfo
-        if not r: raise RuntimeError("اتصل أولاً")
-        self.resolve_ip()
+        if not r or not self.resolve_ip():
+            raise RuntimeError(self.media_block() or
+                               "تعذر الوصول إلى جهاز العرض عبر الواي فاي — تأكد أن الهاتفين على نفس الشبكة أو نقطة الاتصال")
         self.wifi_bind()
         c = http.client.HTTPConnection(r["ip"], r["port"], timeout=15)
         try:
             c.request(method, path + ("&" if "?" in path else "?") + "t=" + r["token"])
             resp = c.getresponse(); return resp.status, json.loads(resp.read() or b"{}")
         finally: c.close()
+
+    def _flush_pending_media(self):
+        """Media chosen while pairing/Wi-Fi was missing is sent automatically
+        once the link becomes usable, instead of being silently dropped."""
+        pending = getattr(self, "_pending_media", None)
+        if not pending or self.media_block():
+            return
+        self._pending_media = None
+        scenes, done, fail = pending
+        self.toast("اكتمل الاتصال — جارٍ إرسال الوسائط المنتظرة…")
+        Clock.schedule_once(lambda dt: self.resolve_scenes(scenes, done, fail), 0.3)
+
     def auto_reconnect(self):
         st = self.ble_state(); now = time.time()
         if st != self._st: self._st, self._st_t = st, now
@@ -3974,13 +4136,19 @@ class SenderApp(App):
         self.auto_reconnect()
         now_t = time.time(); self.check_pending(now_t); self.heartbeat(now_t)
         ready = self.is_ready()
-        if ready and (not self.said_hello or (not self.rinfo and now_t - getattr(self, "_hello_t", 0) > 8)
+        # Re-hello until Wi-Fi info is usable. When pairing is missing the
+        # plain hello can never bring rinfo, so retry slowly (30 s) instead
+        # of spamming the log/BLE queue every 8 s and burying text commands.
+        hello_wait = 30 if self.link_state in ("open", "foreign") else 8
+        if ready and (not self.said_hello
+                      or (not (self.rinfo and self.rinfo.get("wifi"))
+                          and now_t - getattr(self, "_hello_t", 0) > hello_wait)
                       or (not self.pending and now_t - getattr(self, "_hello_t", 0) > 90)):
             self.said_hello = True; self._hello_t = now_t; self.send("hello", {})
         if not ready:
             self.said_hello = False
             if self.ble_state() in ("disconnected", "idle", "error", "no_service"):
-                self.rinfo = None
+                self.rinfo = None; self.link_state = "unknown"; self.wifi_probe_ok = None
         for _ in range(20):
             raw = self.ble.poll()
             if raw is None: break
@@ -3993,16 +4161,34 @@ class SenderApp(App):
                 # the Receiver rejects every photo/video/audio upload (403)
                 # until a reconnect/hello happens to refresh rinfo.
                 trusted = bool(m.get("_secure")) or d.get("id") in self.waiters or d.get("id") in self.pending
-                if d.get("ip") and trusted:
-                    tok = d.get("token") or (self.rinfo or {}).get("token", "")
-                    ips = [x for x in str(d.get("ips") or d["ip"]).split(",") if x]
-                    self.rinfo = {"ip": d["ip"], "ips": ips, "port": d.get("port", 8765), "token": tok}; self.wifi_bind()
+                # Adopt rinfo even when ip is empty: a token with no address
+                # means "paired, but Receiver has no Wi-Fi" -- a different
+                # problem from "not paired", and the UI must say which.
+                # Only a SECURE ack may carry the token: a plain ack matched
+                # by id alone must not be able to inject one.
+                new_rinfo = LS.parse_rinfo(d, self.rinfo) if (trusted and m.get("_secure")) else None
+                if new_rinfo is not None:
+                    self.rinfo = new_rinfo; self.rinfo_t = time.time()
+                    self.link_state = "paired"; self.wifi_bind()
+                    self._flush_pending_media()
+                _label = self.pending.get(d.get("id"))
+                if _label in (TYPES["set_text"], TYPES["set_media"], TYPES["apply_scene"],
+                              TYPES["apply_design"], TYPES["apply_playlist"], TYPES["layers"],
+                              TYPES["set_background"], TYPES["clear"], TYPES["clear_media"],
+                              TYPES["clear_text"]):
+                    self.last_display_ok = ST.ack_ok(d)
                 waiter = self.waiters.pop(d.get("id"), None)
                 if waiter: self.pending.pop(d.get("id"), None); waiter(d); continue
                 what = self.pending.pop(d.get("id"), None)
                 act = self.sec.note_hello(d)
-                if act == "secure_hello" and not d.get("ip"): self.send("hello", {}, secure=True)
-                elif act == "foreign": self.toast("الجهاز مقترن بمرسل آخر: ألغِ الاقتران منه أولاً")
+                if act == "secure_hello":
+                    self.link_state = "paired"
+                    if not d.get("ip") and not d.get("token"): self.send("hello", {}, secure=True)
+                elif act in ("open", "foreign"):
+                    # Do not toast here: the hello-success message below used
+                    # to overwrite it in the same tick, so the user only ever
+                    # saw «متصل ✔» while pairing was actually missing.
+                    self.link_state = act
                 if isinstance(d.get("battery"), dict): self._check_receiver_health(d)
                 if d.get("media"):
                     try: self.media_state = json.loads(d["media"]); self.sm.get_screen("rbrowser").show_state()
@@ -4024,18 +4210,33 @@ class SenderApp(App):
                 if what:
                     ok = d.get("ok"); self.store.log(("✔ " if ok else "✘ ") + what)
                     if what == TYPES["hello"]:
-                        self.msg = "متصل ✔" + ("  |  " + self.rinfo["ip"] if self.rinfo else "")
+                        if self.rinfo and self.rinfo.get("wifi"):
+                            self.msg = "متصل ✔  |  واي فاي: " + self.rinfo["ip"]
+                        elif self.link_state == "open":
+                            self.msg = "متصل بالبلوتوث — يلزم الاقتران الآمن لإرسال الصور والفيديو (إدارة الأجهزة)"
+                        elif self.link_state == "foreign":
+                            self.msg = "متصل بالبلوتوث — جهاز العرض مقترن بمرسل آخر، ألغِ اقترانه ثم اقترن من جديد"
+                        elif self.rinfo is not None:
+                            self.msg = "متصل ومقترن ✔ — لكن جهاز العرض بلا عنوان واي فاي: شغّل نقطة الاتصال فيه"
+                        else:
+                            self.msg = "متصل بالبلوتوث — جارٍ جلب عنوان الواي فاي…"
                         saved = self.store.d["settings"]
                         if saved.get("transition_mode"):
                             self.send("transition", {"mode": saved["transition_mode"],
                                                      "ms": saved.get("transition_ms", 700)})
                     elif what == TYPES["run_py"]: self.msg = "انتهى التنفيذ ✔" if ok else "انتهى التنفيذ بخطأ"
                     elif result_text: self.msg = result_text
-                    else: self.msg = "تم الاستلام والاعتماد ✔" if ok else "رفض جهاز العرض الأمر"
+                    else: self.msg = ST.action_result_text(what, d)
+                    if ok and what in (TYPES["apply_scene"], TYPES["apply_playlist"], TYPES["zone_set"], TYPES["set_media"]):
+                        # The scene ack only means "received"; video can still
+                        # fail to decode seconds later. Ask once, shortly
+                        # after, and surface the Receiver's error in Arabic.
+                        Clock.schedule_once(lambda dt: self.send(
+                            "status", {}, waiter=self._check_media_result), 4.0)
                     self.status.text = T(self.msg)
 
     # ---- sending (always explicit)
-    SLOW_TYPES = ("run_py", "apply_scene", "apply_design", "apply_playlist", "store_project", "play_project", "zone_set", "layers", "set_bg")
+    SLOW_TYPES = ("run_py", "apply_scene", "apply_design", "apply_playlist", "store_project", "play_project", "zone_set", "layers", "set_bg", "set_background", "set_text", "set_media")
     def send(self, type_, data, secure=None, waiter=None):
         if not self.is_ready():
             st = self.ble_state()
@@ -4105,6 +4306,20 @@ class SenderApp(App):
             self.lat = int((time.time() - t0) * 1000); self.last_ack = time.time(); self.hb_miss = 0
         self.send("ping", {}, waiter=got)
 
+    def _check_media_result(self, d):
+        err = str(d.get("media_error") or "")
+        if err:
+            self.last_display_ok = False
+            self.log_error("جهاز العرض: تعذر تشغيل الوسائط (%s). جرّب فيديو MP4 بترميز H.264 أو صورة JPG/PNG" % err[:90])
+        elif d.get("media"):
+            try:
+                st = json.loads(d["media"])
+                if st.get("kind") == "video" and st.get("playing"):
+                    self.last_display_ok = True
+                    self.toast("تم ✔: الفيديو يعمل على جهاز العرض")
+            except Exception:
+                pass
+
     def _check_receiver_health(self, d):
         now = time.time()
         if now - getattr(self, "_health_t", 0.0) < 600: return
@@ -4128,6 +4343,8 @@ class SenderApp(App):
     def start_pairing(self):
         if not self.is_ready(): return self.toast("اتصل بجهاز العرض أولاً")
         if self.sec.sess: return self.toast("مقترن بالفعل. ألغِ الاقتران أولاً")
+        if self.link_state == "foreign":
+            return self.toast("جهاز العرض مقترن بمرسل آخر: ألغِ الاقتران من هاتف المستقبل أو امسح بيانات التطبيق فيه، ثم اقترن من جديد")
         try: body = self.sec.start_pairing()
         except SF.X.SecureError: return self.toast("انتظر حتى يتعرف التطبيق على جهاز العرض ثم أعد المحاولة")
         self.send("pair_begin", body, secure=False, waiter=self._pair_reply)
@@ -4193,8 +4410,7 @@ class SenderApp(App):
         def got(item):
             err = livekit.media_error(item.get("name") or item.get("path", ""), kind)
             if err: return self.toast(err)
-            key = "audio" if kind == "audio" else "visual"
-            self.run_scene({"bg": "#000000", key: item})
+            self.send_media_item(item)
         self.choose_media(kind, got)
 
     def add_to_library(self, path, kind):
@@ -4223,7 +4439,7 @@ class SenderApp(App):
         box.add_widget(B("إغلاق", p.dismiss, GREY))
 
     def remote_gallery(self, kind, cb):
-        if not self.rinfo: return self.toast("اتصل بجهاز العرض أولاً (ويجب أن يكونا على نفس الواي فاي)")
+        if self.media_block(): return self.toast(self.media_block())
         ip, port, tok = self.rinfo["ip"], self.rinfo["port"], self.rinfo["token"]
         box = BoxLayout(orientation="vertical", spacing=dp(6), padding=dp(6))
         p = popup("معرض جهاز العرض", box, (0.94, 0.85)); g = scroll_grid(box)
@@ -4257,9 +4473,16 @@ class SenderApp(App):
 
     # ---- uploading local media to the Receiver over Wi-Fi
     def upload_file(self, path, kind=None):
-        if not self.rinfo:
-            raise RuntimeError("غير متصل بجهاز العرض عبر الواي فاي بعد — انتظر ظهور «متصل ✔» ثم أعد الإرسال")
-        self.resolve_ip()
+        block = self.media_block()
+        if block:
+            raise RuntimeError(block)
+        # Probe first (2 s per candidate, unauthenticated): if nothing
+        # answers, fail fast with the reason instead of retrying dead
+        # addresses for minutes behind a modal dialog while text waits.
+        if not self.resolve_ip():
+            raise RuntimeError("جهاز العرض لا يرد عبر الواي فاي على أي عنوان معروف (%s). "
+                               "شغّل نقطة الاتصال في هاتف المستقبل واشبك هذا الهاتف عليها، ثم أعد الإرسال"
+                               % ", ".join(self.rinfo.get("ips") or ["لا عنوان"]))
         self.wifi_bind(force=True)
         # Speed: a full-size phone photo (often 5-15 MB) only needs a
         # screen-size copy on the Receiver. Downscale large images to
@@ -4293,6 +4516,7 @@ class SenderApp(App):
             except Exception:
                 pass
         r = self.rinfo; name = os.path.basename(path)
+        candidates = LS.candidate_ips([r["ip"]] + list(r.get("ips") or []), self.own_ips())
         self._up_cancel = False; last = [0.0, -1]
         def progress(sent, total):
             if self._up_cancel: raise transfer.Cancelled("تم إلغاء الرفع")
@@ -4305,7 +4529,17 @@ class SenderApp(App):
                     try: self._up_lab.text = T(msg)
                     except Exception: pass
                 Clock.schedule_once(show, 0)
-        return transfer.upload_resumable(r["ip"], r["port"], r["token"], path, progress=progress)
+        try:
+            chosen, uploaded = transfer.upload_resumable_multi(
+                candidates, r["port"], r["token"], path, progress=progress)
+        except transfer.Cancelled:
+            raise
+        except Exception:
+            self.wifi_probe_ok = False
+            raise
+        r["ip"] = chosen; self.wifi_probe_ok = True
+        self.store.log("وصل الملف إلى جهاز العرض ✔ " + name[:40])
+        return uploaded
     def cancel_upload(self):
         self._up_cancel = True; self.toast("جاري إلغاء الرفع...")
     def upload_dialog(self):
@@ -4313,7 +4547,7 @@ class SenderApp(App):
         box = BoxLayout(orientation="vertical", spacing=dp(8), padding=dp(8))
         lab = L("جاري رفع الملفات إلى جهاز العرض...", 60); box.add_widget(lab)
         box.add_widget(B("إلغاء الرفع", self.cancel_upload, RED, 48))
-        p = popup("رفع الوسائط", box, (0.9, 0.34)); p.auto_dismiss = False
+        p = popup("رفع الوسائط", box, (0.9, 0.34)); p.auto_dismiss = True   # never trap the user (or text sending) behind a stuck upload
         self._up_lab = lab
         return p
 
@@ -4330,8 +4564,14 @@ class SenderApp(App):
             if any(isinstance(l, dict) and EMOJI_RE.search(str(l.get("text", ""))) for l in (sc.get("layers") or [])): fam.add(EMOJI_FONT)
             return {n: self._user_fonts[n] for n in fam if n in getattr(self, "_user_fonts", {})} if self.rinfo else {}
         if not any(local(sc) for sc in out) and not any(font_files(sc) for sc in out): return done(out)
-        if not self.rinfo:
-            return fail("لرفع الوسائط: اتصل أولاً، وتأكد أن الجهازين على نفس شبكة الواي فاي")
+        block = self.media_block()
+        if block:
+            # Queue the latest media scene and send it automatically once
+            # pairing/Wi-Fi becomes usable; text-only scenes are unaffected
+            # (they return above) and never wait behind media.
+            self._pending_media = (scenes, done, fail)
+            self.toast(block)
+            return
         dlg = self.upload_dialog()
         def run():
             try:
@@ -4360,15 +4600,30 @@ class SenderApp(App):
         threading.Thread(target=run, daemon=True).start()
 
     def set_receiver_bg(self, d):
+        """Explicit background-system command: the Receiver owns and
+        persists its background; text/media sends never carry it."""
         if not self.is_ready(): return self.toast("غير متصل بجهاز العرض")
-        self.send("set_bg", d)
+        self.send("set_background", d)
+
+    def send_text_layers(self, layers, fonts=None):
+        if not self.is_ready(): return self.toast("غير متصل بجهاز العرض")
+        self.send("set_text", {"layers": layers, "fonts": fonts or {}})
+
+    def send_media_item(self, item, after=None):
+        """Media-system command only: background and text stay untouched."""
+        if not self.is_ready(): return self.toast("غير متصل بجهاز العرض")
+        key = "audio" if item.get("kind") == "audio" else "visual"
+        self.toast("جاري التجهيز...")
+        self.resolve_scenes([{key: item}],
+                            lambda r: (self.send("set_media", {key: r[0].get(key)}),
+                                       after() if after else None), self.toast)
 
     def set_receiver_bg_image(self, item):
         if not item or item.get("kind") != "image": return
         if item.get("src") == "gallery":
             return self.set_receiver_bg({"kind": "image", "src": "gallery", "uri": item.get("uri", ""), "name": item.get("name", ""),
                                          "fit": self.store.d["settings"].get("bg_fit", "auto")})
-        if not self.rinfo: return self.toast("لرفع الصورة: اتصل أولاً، وتأكد أن الجهازين على نفس شبكة الواي فاي")
+        if self.media_block(): return self.toast(self.media_block())
         self.toast("جاري التجهيز..."); dlg = self.upload_dialog()
         def run():
             try: name = self.upload_file(item["path"])
@@ -4380,13 +4635,20 @@ class SenderApp(App):
                                                                           "fit": self.store.d["settings"].get("bg_fit", "auto")}), 0)
         threading.Thread(target=run, daemon=True).start()
 
-    def run_scene(self, scene, after=None):
+    def run_scene(self, scene, after=None, full=False):
+        # Partial scenes (live cards, quick media, memos) decompose on the
+        # Receiver into layer systems and never move its background unless
+        # the scene explicitly carries bg_explicit. Full scenes (studio,
+        # templates, zones, paper) replace every system, background incl.
         if not self.is_ready(): return self.toast("غير متصل بجهاز العرض")
         self.toast("جاري التجهيز...")
+        scene = dict(scene)
+        if full:
+            scene["_full"] = True
         self.resolve_scenes([scene], lambda r: (self.send("apply_scene", r[0]), after() if after else None), self.toast)
 
     def send_scene(self, scene, msg="سيتم استبدال المعروض على جهاز العرض. متابعة؟", after=None):
-        confirm(msg, lambda: self.run_scene(scene, after))
+        confirm(msg, lambda: self.run_scene(scene, after, full=True))
 
     # ---- scenes from saved items
     def scene_of(self, memo):
