@@ -1,6 +1,6 @@
-# WALIBRA 0.9.0
+# WALIBRA 0.9.2
 
-Faceless TikTok live studio: the Receiver phone is the live display, the Sender phone controls everything remotely. See CHANGES-0.9.0.md (Arabic).
+Faceless TikTok live studio: the Receiver phone is the live display, the Sender phone controls everything remotely. See CHANGES-0.9.2.md (Arabic).
 
 Kivy / Android app (sender + receiver roles, BLE + Wi-Fi).
 

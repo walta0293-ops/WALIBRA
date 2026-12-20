@@ -22,6 +22,9 @@ public class BleClient {
     static final UUID W = UUID.fromString("12345678-1234-5678-1234-56789abcdef1");
     static final UUID N = UUID.fromString("12345678-1234-5678-1234-56789abcdef2");
     static final UUID CCCD = UUID.fromString("00002902-0000-1000-8000-00805f9b34fb");
+    // Manufacturer marker shared with BleServer's tiny-advertisement fallbacks.
+    static final int MFR_ID = 0xFFFF;
+    static final byte[] MFR_MARKER = new byte[] { 'W', 'L' };
 
     Context ctx; BluetoothAdapter ad; BluetoothGatt gatt; BluetoothGattCharacteristic wc;
     volatile String state = "idle"; volatile int mtu = 23;
@@ -81,19 +84,43 @@ public class BleClient {
             if (sc == null) { state = "bt_off"; return; }
             found = false;
             state = "scanning";
-            ScanFilter.Builder fb = new ScanFilter.Builder().setServiceUuid(new ParcelUuid(SVC));
+            // One filter per Receiver advertising fallback (filters are OR-ed).
+            // Pairing security is unchanged: identity is still required when pinned,
+            // and the GATT service + encrypted pairing verify the Receiver after connect.
+            byte[] id = null;
             if (identityHex != null && identityHex.length() >= 2) {
-                byte[] id = new byte[identityHex.length() / 2];
-                byte[] mask = new byte[id.length];
-                for (int i = 0; i < id.length; i++) {
+                id = new byte[identityHex.length() / 2];
+                for (int i = 0; i < id.length; i++)
                     id[i] = (byte) Integer.parseInt(identityHex.substring(i * 2, i * 2 + 2), 16);
-                    mask[i] = (byte) 0xFF;
-                }
-                fb.setServiceData(new ParcelUuid(SVC), id, mask);
             }
-            ScanFilter f = fb.build();
+            List<ScanFilter> filters = new ArrayList<>();
+            if (id != null) {
+                byte[] mask = new byte[id.length];
+                Arrays.fill(mask, (byte) 0xFF);
+                // Level 0: UUID in advertisement, identity in scan-response service data.
+                filters.add(new ScanFilter.Builder().setServiceUuid(new ParcelUuid(SVC))
+                        .setServiceData(new ParcelUuid(SVC), id, mask).build());
+                // Level 2: identity only in scan-response service data.
+                filters.add(new ScanFilter.Builder()
+                        .setServiceData(new ParcelUuid(SVC), id, mask).build());
+                // Levels 1/3: manufacturer marker + identity in the advertisement.
+                byte[] markerId = new byte[MFR_MARKER.length + id.length];
+                System.arraycopy(MFR_MARKER, 0, markerId, 0, MFR_MARKER.length);
+                System.arraycopy(id, 0, markerId, MFR_MARKER.length, id.length);
+                byte[] mMask = new byte[markerId.length];
+                Arrays.fill(mMask, (byte) 0xFF);
+                filters.add(new ScanFilter.Builder()
+                        .setManufacturerData(MFR_ID, markerId, mMask).build());
+            } else {
+                // Before pairing: service UUID, or the WALIBRA manufacturer marker.
+                filters.add(new ScanFilter.Builder().setServiceUuid(new ParcelUuid(SVC)).build());
+                byte[] mMask = new byte[MFR_MARKER.length];
+                Arrays.fill(mMask, (byte) 0xFF);
+                filters.add(new ScanFilter.Builder()
+                        .setManufacturerData(MFR_ID, MFR_MARKER, mMask).build());
+            }
             ScanSettings s = new ScanSettings.Builder().setScanMode(ScanSettings.SCAN_MODE_LOW_LATENCY).build();
-            sc.startScan(Arrays.asList(f), s, scanCb);
+            sc.startScan(filters, s, scanCb);
         } catch (SecurityException e) {
             state = "perm_denied";
         } catch (Exception e) {

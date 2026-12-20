@@ -844,8 +844,10 @@ class ReceiverApp(App):
             "idle": ("اضغط تشغيل الاتصال", "#DCE8F5"),
             "error": ("تعذر تشغيل خدمة BLE — اضغط تشغيل الاتصال للمحاولة مجدداً", "#B83A3A"),
         }
-        if state.startswith("adv_failed_"):
-            msg, color = ("فشل إعلان BLE (" + state + ") — أعد المحاولة", "#B83A3A")
+        if state.startswith("adv_retrying_"):
+            msg, color = ("هاتفك رفض صيغة إعلان البلوتوث — أجرّب صيغة أخف تلقائياً، انتظر ثواني…", "#E8C18D")
+        elif state.startswith("adv_failed_"):
+            msg, color = ("تعذّر إعلان البلوتوث بكل الصيغ (" + state + ") — أغلق البلوتوث وافتحه ثم اضغط تشغيل الاتصال، وإن تكرر أعد تشغيل الهاتف", "#B83A3A")
         else:
             msg, color = messages.get(state, ("حالة الاتصال: " + state, "#DCE8F5"))
         self._set_connection_status(msg, color)

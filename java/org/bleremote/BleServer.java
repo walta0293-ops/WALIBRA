@@ -27,8 +27,19 @@ public class BleServer {
     volatile String state = "idle"; volatile int mtu = 23;
     volatile boolean serviceReady = false, advertising = false, notifying = false, notificationsEnabled = false;
     volatile String identityHex = "";
+    // Manufacturer marker shared with BleClient so the Sender can still find this
+    // Receiver in the tiny-advertisement fallbacks (0xFFFF = reserved/test company id).
+    static final int MFR_ID = 0xFFFF;
+    static final byte[] MFR_MARKER = new byte[] { 'W', 'L' };
 
-    public void setIdentity(String hex) { identityHex = hex == null ? "" : hex; }
+    public void setIdentity(String hex) {
+        String v = hex == null ? "" : hex;
+        if (!v.equals(identityHex)) {
+            identityHex = v;
+            // Identity is part of the advertisement: restart it with the new value.
+            synchronized (this) { if (serviceReady && dev == null) { advLevel = 0; restartAdvertising(); } }
+        }
+    }
 
     static byte[] hexBytes(String hex) {
         if (hex == null || hex.length() % 2 != 0) return new byte[0];
@@ -38,6 +49,11 @@ public class BleServer {
         return out;
     }
     long notifyT = 0; int waits = 0; byte[] inFlight = null;
+    BluetoothLeAdvertiser advertiser = null;
+    int advLevel = 0;              // fallback level currently/last attempted
+    int advGeneration = 0;         // invalidates stale callbacks
+    boolean advAttempting = false; // startAdvertising sent, callback pending
+    long advAttemptT = 0, advFailedT = 0;
     final Handler main = new Handler(Looper.getMainLooper());
     final ConcurrentLinkedDeque<byte[]> in = new ConcurrentLinkedDeque<>();
     final ConcurrentLinkedDeque<byte[]> outq = new ConcurrentLinkedDeque<>();
@@ -53,6 +69,7 @@ public class BleServer {
             BluetoothAdapter ad = mgr.getAdapter();
             if (ad == null || !ad.isEnabled()) {
                 state = "bt_off";
+                stopAdvertising();
                 if (server != null) { try { server.close(); } catch (Exception e) { } }
                 server = null; serviceReady = false; advertising = false; dev = null; notifying = false; outq.clear();
                 return;
@@ -60,7 +77,12 @@ public class BleServer {
             if (server == null) { waits = 0; start(); return; }
             if (!serviceReady) { if (++waits > 3) { waits = 0; start(); } return; }
             waits = 0;
-            if (dev == null) advertise();     // harmless if already advertising (ALREADY_STARTED is handled)
+            if (dev == null && !advertising) {
+                if (advAttempting && System.currentTimeMillis() - advAttemptT < 8000) return; // callback pending
+                if (state.startsWith("adv_failed_") && System.currentTimeMillis() - advFailedT < 20000) return; // cooldown
+                if (state.startsWith("adv_failed_")) advLevel = 0; // fresh cycle after cooldown
+                advertise();
+            }
         } catch (SecurityException e) {
             state = "perm_denied";
         } catch (Exception e) {
@@ -72,6 +94,8 @@ public class BleServer {
         try {
             BluetoothAdapter ad = mgr.getAdapter();
             if (ad == null || !ad.isEnabled()) { state = "bt_off"; return; }
+            stopAdvertising();
+            advLevel = 0;
             if (server != null) { try { server.close(); } catch (Exception e) { } server = null; }
             serviceReady = false; advertising = false; dev = null; notifying = false; outq.clear();
             server = mgr.openGattServer(ctx, cb);
@@ -93,32 +117,115 @@ public class BleServer {
         }
     }
 
+    /** Stop any running/pending advertisement so a new one never collides with it. */
+    synchronized void stopAdvertising() {
+        advGeneration++;
+        advAttempting = false;
+        advertising = false;
+        BluetoothLeAdvertiser adv = advertiser;
+        advertiser = null;
+        if (adv != null) { try { adv.stopAdvertising(advCb); } catch (Exception e) { } }
+    }
+
+    synchronized void restartAdvertising() {
+        stopAdvertising();
+        advertise();
+    }
+
     final AdvertiseCallback advCb = new AdvertiseCallback() {
-        @Override public void onStartSuccess(AdvertiseSettings s) { advertising = true; if (dev == null) state = "advertising"; }
+        @Override public void onStartSuccess(AdvertiseSettings s) {
+            synchronized (BleServer.this) {
+                advAttempting = false; advertising = true;
+                if (dev == null) state = "advertising";
+            }
+        }
         @Override public void onStartFailure(int e) {
-            if (e == AdvertiseCallback.ADVERTISE_FAILED_ALREADY_STARTED) { advertising = true; if (dev == null) state = "advertising"; }
-            else { advertising = false; state = "adv_failed_" + e; }
+            final int next;
+            synchronized (BleServer.this) {
+                advAttempting = false;
+                if (e == AdvertiseCallback.ADVERTISE_FAILED_ALREADY_STARTED) {
+                    advertising = true;
+                    if (dev == null) state = "advertising";
+                    return;
+                }
+                advertising = false;
+                if (advLevel >= 3) {
+                    state = "adv_failed_" + e;
+                    advFailedT = System.currentTimeMillis();
+                    return;
+                }
+                next = ++advLevel;
+                state = "adv_retrying_" + next + "_" + e;
+            }
+            // Try the next, smaller advertisement format shortly after.
+            main.postDelayed(new Runnable() { public void run() {
+                synchronized (BleServer.this) { if (dev == null && !advertising) advertise(); }
+            } }, 600);
         }
     };
 
+    /**
+     * Advertising fallbacks, smallest last. A legacy BLE advertisement is 31 bytes;
+     * the old format (128-bit UUID list + 128-bit service-data UUID + 8-byte identity)
+     * is ~47 bytes, so strict phones reject it with ADVERTISE_FAILED_DATA_TOO_LARGE (1).
+     * Every level keeps the identity findable by the Sender's scan filters:
+     *  0: adv = service UUID,        scan response = service data (identity)
+     *  1: adv = manufacturer marker+identity, scan response = service UUID
+     *  2: adv = manufacturer marker, scan response = service data (identity)
+     *  3: adv = manufacturer marker+identity, no scan response, low power
+     */
     synchronized void advertise() {
         try {
             BluetoothAdapter ad = mgr.getAdapter();
             if (ad == null || !ad.isEnabled()) { state = "bt_off"; return; }
             BluetoothLeAdvertiser adv = ad.getBluetoothLeAdvertiser();
             if (adv == null) { state = "no_advertiser"; return; }
-            AdvertiseSettings st = new AdvertiseSettings.Builder()
-                .setAdvertiseMode(AdvertiseSettings.ADVERTISE_MODE_LOW_LATENCY).setConnectable(true).setTimeout(0).build();
-            AdvertiseData.Builder db = new AdvertiseData.Builder().setIncludeDeviceName(false)
-                .addServiceUuid(new ParcelUuid(SVC));
+            stopAdvertising();              // never stack advertisements
+            advertiser = adv;
             byte[] id = hexBytes(identityHex);
-            if (id.length > 0) db.addServiceData(new ParcelUuid(SVC), id);
-            AdvertiseData d = db.build();
-            adv.startAdvertising(st, d, advCb);
+            byte[] markerId = new byte[MFR_MARKER.length + id.length];
+            System.arraycopy(MFR_MARKER, 0, markerId, 0, MFR_MARKER.length);
+            System.arraycopy(id, 0, markerId, MFR_MARKER.length, id.length);
+            int mode = advLevel == 0 ? AdvertiseSettings.ADVERTISE_MODE_LOW_LATENCY
+                     : advLevel == 3 ? AdvertiseSettings.ADVERTISE_MODE_LOW_POWER
+                     : AdvertiseSettings.ADVERTISE_MODE_BALANCED;
+            AdvertiseSettings st = new AdvertiseSettings.Builder()
+                .setAdvertiseMode(mode).setConnectable(true).setTimeout(0).build();
+            AdvertiseData data, scanResponse = null;
+            switch (advLevel) {
+                case 1:
+                    data = new AdvertiseData.Builder().setIncludeDeviceName(false)
+                        .setIncludeTxPowerLevel(false).addManufacturerData(MFR_ID, markerId).build();
+                    scanResponse = new AdvertiseData.Builder().setIncludeDeviceName(false)
+                        .setIncludeTxPowerLevel(false).addServiceUuid(new ParcelUuid(SVC)).build();
+                    break;
+                case 2:
+                    data = new AdvertiseData.Builder().setIncludeDeviceName(false)
+                        .setIncludeTxPowerLevel(false).addManufacturerData(MFR_ID, MFR_MARKER).build();
+                    scanResponse = new AdvertiseData.Builder().setIncludeDeviceName(false)
+                        .setIncludeTxPowerLevel(false)
+                        .addServiceData(new ParcelUuid(SVC), id.length > 0 ? id : MFR_MARKER).build();
+                    break;
+                case 3:
+                    data = new AdvertiseData.Builder().setIncludeDeviceName(false)
+                        .setIncludeTxPowerLevel(false).addManufacturerData(MFR_ID, markerId).build();
+                    break;
+                default:
+                    data = new AdvertiseData.Builder().setIncludeDeviceName(false)
+                        .setIncludeTxPowerLevel(false).addServiceUuid(new ParcelUuid(SVC)).build();
+                    if (id.length > 0) scanResponse = new AdvertiseData.Builder()
+                        .setIncludeDeviceName(false).setIncludeTxPowerLevel(false)
+                        .addServiceData(new ParcelUuid(SVC), id).build();
+                    break;
+            }
+            advAttempting = true;
+            advAttemptT = System.currentTimeMillis();
+            if (scanResponse != null) adv.startAdvertising(st, data, scanResponse, advCb);
+            else adv.startAdvertising(st, data, advCb);
         } catch (SecurityException e) {
-            state = "perm_denied";
+            advAttempting = false; state = "perm_denied";
         } catch (Exception e) {
-            state = "error";
+            advAttempting = false; state = "error";
         }
     }
 
@@ -136,8 +243,8 @@ public class BleServer {
                 } else {
                     if (dev == null || d == null || d.getAddress().equals(dev.getAddress())) {
                         dev = null; notifying = false; notificationsEnabled = false; outq.clear(); mtu = 23;
-                        state = "advertising"; advertising = false;
-                        advertise();
+                        state = "starting"; advertising = false;
+                        restartAdvertising();
                     }
                 }
             } catch (Exception e) { state = "error"; }
