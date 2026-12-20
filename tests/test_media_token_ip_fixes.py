@@ -13,7 +13,7 @@ class PairingAckAdoptsNewToken(unittest.TestCase):
     def test_rinfo_updated_before_waiter_runs(self):
         src = read("sender_app.py")
         tick = src[src.index("def _tick(self, dt):"):]
-        adopt = tick.index('if d.get("ip") and trusted:')
+        adopt = tick.index('new_rinfo = LS.parse_rinfo')
         waiter = tick.index("waiter = self.waiters.pop")
         self.assertLess(
             adopt, waiter,
